@@ -1,0 +1,54 @@
+[project]
+name = "agent-bridge"
+version = "0.1.0"
+description = "A consent-based relay for personal AI agents (MCP server, end-to-end encrypted)"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.29.0",
+    "mcp[cli]>=2.3.0",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+agent-bridge = "agent_bridge.server:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_bridge"]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pyyaml>=6.0.4",
+    "ruff==0.17.6",
+]
+
+[tool.ruff]
+# 既存コードへの整形差分が小さい方（88 と 120 を比較。PROGRESS-tooling.md）
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.per-file-target-version]
+# 旧方式のクライアントは利用者の環境で動く1ファイル実装で、Python 3.9+ を対象にしている（ファイル冒頭の「依存」）。
+# py311 前提の書き換え（datetime.UTC・fromisoformat の "Z" 受理など）が入ると 3.9/3.10 で動かなくなるため。
+"src/agent_bridge/connector/agent_bridge_client.py" = "py39"
+
+[tool.ruff.lint]
+# ruff の既定セットを基本にする。次のルールだけ、ルール単位で除外する（理由は PROGRESS-tooling.md）。
+ignore = [
+    "BLE001",  # blind-except: 中継サーバー・運用スクリプトは意図して広く例外を受けて応答・記録する（17件）。狭めると振る舞いが変わる
+    "PLW1510", # subprocess-run-without-check: スクリプトは returncode を自分で確かめる（18件）。check=False を全箇所に足すだけの変更になる
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 振る舞いを変えずには直せない指摘だけを、対象ファイルに絞って除外する（経緯は PROGRESS-tooling.md）。
+# FURB162: `fromisoformat(v.replace("Z", "+00:00"))` の .replace を外すと、"2026-12-15Z" のような入力で返すエラーの文面が変わる
+"src/agent_bridge/connector_mode.py" = ["FURB162"]
+# SIM115: サーバープロセスが動いているあいだ開いておくログファイル（self.logf）。with 文にするには構造を変える必要がある
+"scripts/fed_selftest.py" = ["SIM115"]

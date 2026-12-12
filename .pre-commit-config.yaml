@@ -1,0 +1,19 @@
+# pre-commit のフック（導入: uv sync のあと `uv run pre-commit install`。全体に当てる: `uv run pre-commit run --all-files`）
+# ruff のバージョンは pyproject.toml の dev 依存（ruff==0.17.6）と揃えること。
+# フォントのライセンス文（OFL-*.txt）は上流の原文のまま置くため、空白の自動修正の対象から外す
+exclude: ^src/agent_bridge/assets/fonts/OFL-.*\.txt$
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]  # Markdown の行末2スペース（改行）は残す
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files

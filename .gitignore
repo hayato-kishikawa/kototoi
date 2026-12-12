@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+config/users.json
+data/
+*.db
+*.log
+config/policies.json
+dist/
+config/*.bak
+
+# Muse task sheets and run logs (kept out of the repo)
+TASK*.md
+run-*.log
+PROGRESS.md
+TEST_RESULT.md
+
+# Working notes, reviews and proposals (once committed by mistake in b21943e, removed in 47cbe08)
+/PROGRESS*.md
+/REVIEW*.md
+/federation-design.md
+/LP-*.pdf
+# Runtime config holds operator/member keys; keep the whole directory out (examples live in docs/)
+config/
+.ruff_cache/

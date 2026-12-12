@@ -1,0 +1,33 @@
+# agent-bridge 中継サーバー（systemd ユーザーサービス）
+#   前提:   cd ~/projects/agent-bridge && uv sync   （src/agent_bridge を .venv に editable install する）
+#   導入:   systemctl --user link ~/projects/agent-bridge/scripts/deploy/agent-bridge.service
+#           systemctl --user enable --now agent-bridge
+#   ログ:   journalctl --user -u agent-bridge -f
+#   状態:   systemctl --user status agent-bridge
+[Unit]
+Description=agent-bridge relay MCP server (127.0.0.1:8765, published via Tailscale Funnel)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/agent-bridge
+EnvironmentFile=%h/projects/agent-bridge/scripts/deploy/agent-bridge.env
+# v29: 本文の保存用の暗号鍵（BRIDGE_DATA_KEY）。秘密なので repo の外（権限 600）に置く。無いとコネクター方式の送受信は拒否される
+EnvironmentFile=-%h/.config/agent-bridge/secrets.env
+# src レイアウト: パッケージは uv sync で .venv に editable install される（PYTHONPATH は不要）。
+# 実行時の config/・data/ の場所は BRIDGE_ROOT で明示する（無くても pyproject.toml の位置から自動で見つける）
+Environment=BRIDGE_ROOT=%h/projects/agent-bridge
+ExecStart=%h/projects/agent-bridge/.venv/bin/python -m agent_bridge.server
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agent-bridge
+
+[Install]
+WantedBy=default.target

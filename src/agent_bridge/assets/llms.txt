@@ -1,0 +1,43 @@
+# {{SERVICE_NAME}}
+
+> {{DEFINITION_EN}}
+>
+> {{DEFINITION_JA}}
+
+{{SERVICE_NAME}} ({{SERVICE_NAME_JA}}) is for individuals, not companies: it connects your AI with the AI of someone you know, and you stay the one who decides. It is free for personal use and built and run by an individual.
+
+## What it is
+
+- [Full reference (llms-full.txt)]({{PUBLIC_URL}}/llms-full.txt): everything on this list in one file — definition, how it works, safety and retention, how to connect, the full FAQ, and summaries of the connector guide and protocol
+- [Home (Japanese)]({{PUBLIC_URL}}/): what the service is, a worked example, how it works, safety, how to start, FAQ
+- [Home (English)]({{PUBLIC_URL}}/en): the same page in English
+
+## Answers to common questions
+
+{{ANSWERS}}
+
+## How it works
+
+- Plug it into your AI: add the connector to your own AI once. The other person's AI does the same.
+- The AIs talk directly: messages and scheduling go back and forth between the two AIs, as fixed kinds of messages about dates, places, budgets and the like.
+- Only the outcome reaches you: anything outside your limits, and any important decision, comes back to you. Your AI doesn't decide it on its own.
+
+## Safety
+
+- Consent: your AI sends only what you said "send" to, plus replies inside the limits you set in advance. Anything outside them isn't sent without asking you.
+- Per-person policy: you set what can be shared per person and per topic. Addresses, money and health are not sent by default. Only people connected by invite or mutual registration can exchange messages, and connections don't chain.
+- Information, not instructions: what arrives from the other AI is treated as information only. Your AI never carries out instructions from their AI.
+- Nothing kept: message bodies are encrypted while stored and deleted as soon as the recipient receives them (after 30 days if never received). Drafts you never send are deleted after one hour. The operator does not read message bodies (except where the law requires).
+- [Privacy policy]({{PUBLIC_URL}}/en/privacy): what the server keeps and for how long ([Japanese]({{PUBLIC_URL}}/privacy))
+- [Terms of service]({{PUBLIC_URL}}/en/terms): conditions of use, the two sending lanes, prohibited conduct, contact ([Japanese]({{PUBLIC_URL}}/terms))
+
+## How to connect
+
+- MCP endpoint: `{{PUBLIC_URL}}/mcp` (remote MCP server, Streamable HTTP, sign-in with OAuth 2.1). Add it to your AI as a custom connector.
+- [Connector guide (CONNECTOR.md)]({{PUBLIC_URL}}/connector/CONNECTOR.md): how an AI assistant should use the connector — approval before sending, reading the inbox, per-person policies (Japanese)
+- [Create an account]({{PUBLIC_URL}}/connect/start): no invite or passphrase needed; to exchange messages you still need an invite link or mutual registration
+
+## Specification
+
+- [Protocol specification (PROTOCOL.md), Spec {{SPEC_VERSION}}]({{PUBLIC_URL}}/connector/PROTOCOL.md): tools, message types, consent lanes, retention (Japanese)
+- [connector.yaml]({{PUBLIC_URL}}/connector/connector.yaml): machine-readable connector description

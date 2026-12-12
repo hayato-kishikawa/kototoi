@@ -1,0 +1,43 @@
+# v23: Fly.io への試行デプロイ設定（自宅の Tailscale Funnel 運用とは独立）
+# app 名は仮。ダッシュボードの「Deploy from GitHub」で決まった名前に合わせて、BRIDGE_PUBLIC_URL も変える。
+app = "personal-agent-connector"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  BRIDGE_ROOT = "/data"
+  BRIDGE_HOST = "0.0.0.0"
+  PORT = "8080"
+  # 公開 URL（OAuth の issuer・招待リンク・配布物の URL）。v72: カスタムドメイン kototoi.dev に切り替え（app 名はそのまま）
+  BRIDGE_PUBLIC_URL = "https://kototoi.dev"
+  # v72: 旧 URL で接続済みの MCP クライアントが切れないよう、旧ホストへの /mcp も受け付ける（DNS リバインディング保護の許可リストに追加）
+  # v73: www.kototoi.dev 経由の接続も 421（Host 不一致）で拒否しないよう追加
+  BRIDGE_ALIAS_URLS = "https://personal-agent-connector.fly.dev,https://www.kototoi.dev"
+  # Fly のプロキシが必ず上書きする送信元ヘッダー。総当たり対策と安全管理の記録を、利用者ごとの送信元で行うため
+  BRIDGE_CLIENT_IP_HEADER = "Fly-Client-IP"
+
+# 永続ボリューム（DB・運営者のトークン・ポリシー）。マシンは1台で動かす（SQLite のため）
+[mounts]
+  source = "bridge_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # 常時起動（OAuth の同意画面や招待ページがすぐ応答する必要があるため、止めない）
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

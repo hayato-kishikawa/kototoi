@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t kototoi-smoke .
+      - name: Boot and probe
+        run: |
+          docker run -d --name smoke -e BRIDGE_ROOT=/tmp/bridge-data -e BRIDGE_PUBLIC_URL=https://kototoi.dev -p 18080:8080 kototoi-smoke
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf -o /dev/null http://127.0.0.1:18080/healthz; then ok=1; break; fi
+            sleep 2
+          done
+          if [ "$ok" != "1" ]; then echo "healthz did not come up"; docker logs smoke; exit 1; fi
+          for path in / /en /privacy /terms /en/connector; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18080$path)
+            echo "$path -> $code"
+            if [ "$code" != "200" ]; then docker logs smoke; exit 1; fi
+          done
+          docker logs smoke | tail -20

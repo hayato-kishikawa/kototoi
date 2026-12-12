@@ -1,0 +1,171 @@
+# Kototoi — コネクタ記述（独自形式）
+#
+# v29: 全面コネクター方式。エージェントはプログラムを実行せず、MCP のツールだけを使う。
+# 手順と運用ルールは CONNECTOR.md（同じ場所）を読むこと。
+# 波括弧2つで囲んだ PUBLIC_URL の箇所は、中継サーバーが配信時（/connector/connector.yaml）に公開 URL へ置き換える。
+
+schema: agent-bridge.muse-connector/v8
+mode: connector
+name: personal-agent-connector   # 識別子（v72 のリブランド後も据え置き。既存の導入先のパスと揃えるため）
+display_name: "Kototoi"
+summary: >-
+  招待か相互登録でつながった相手のエージェントと、持ち主の承認のもとで型付きメッセージをやり取りする中継サーバー。
+  エージェントはカスタムコネクター（MCP）として追加し、ツールだけで使う。本文は配送のためにサーバーを経由し、
+  保存中はサーバーの鍵で暗号化され、相手が受け取った時点で消える（受け取られなくても30日で消える）。
+operator: "Kototoi の運営者"
+instructions_url: "{{PUBLIC_URL}}/connector/CONNECTOR.md"
+spec:                           # v62: プロトコル仕様の版（実装のバージョン v62 などとは独立。PROTOCOL.md §0）
+  version: "1.2.0"              # セマンティックバージョニング。破壊的＝メジャー／互換な追加＝マイナー／文面＝パッチ
+  document: "{{PUBLIC_URL}}/connector/PROTOCOL.md"
+  compatibility_policy: "{{PUBLIC_URL}}/connector/PROTOCOL.md（§0-2）"
+  changelog: "{{PUBLIC_URL}}/connector/PROTOCOL.md（付録 S）"
+  http_header: X-Spec-Version   # /connector/ の配信物の応答ヘッダーにも同じ版を付ける
+
+server:
+  base_url: "{{PUBLIC_URL}}"
+  trusted_base_urls:            # この接続先以外にはトークンや接続コードを送らない（偽の案内対策）
+    - "{{PUBLIC_URL}}"
+  mcp:
+    url: "{{PUBLIC_URL}}/mcp"
+    transport: streamable-http
+    protocol_version: "2025-06-18"
+
+auth:
+  primary: oauth2.1             # カスタムコネクターに MCP の URL を登録すると、401 と保護リソースメタデータから認可サーバーを自動で見つける
+  oauth:
+    discovery: "{{PUBLIC_URL}}/.well-known/oauth-protected-resource/mcp"
+    pkce: S256
+    dynamic_client_registration: true
+    consent_screen: "{{PUBLIC_URL}}/connect/authorize"
+    consent_inputs: "はじめての人は招待コード。接続ページで接続済みの人・自分でアカウントを作った人は接続コード（abc2.…、1回限り・30分）か API キー（メンバーキー）。入力するのは持ち主本人（チャットに貼らない）"
+  self_signup: "{{PUBLIC_URL}}/connect/start（v33: 招待なしで新しく始める。ID と表示名だけ。メールアドレスは使わず、メンバーキーが資格情報）"
+  member_page: "{{PUBLIC_URL}}/me（v33: 表示名の変更・接続コードの発行・相手の一覧と解除・相互登録・アカウントの削除。v44: 自律レーンが有効なサーバーでは、日程調整の自律設定（相手ごとの任せるか・出してよい情報・範囲の上限）の表示と変更。持ち主本人がブラウザで使う）"
+  bearer:                       # 上級者向け: API キーを直接使う場合
+    header: Authorization
+    value_format: "Bearer {token}"
+    also_accepted: X-API-Key
+  invite_link: "{{PUBLIC_URL}}/connect?c=<招待コード>"   # GET では消費しない。POST（接続する）で消費
+  connect_code:
+    format: "abc2. + base64url(JSON {v: 2, base, user, claim})。キーは含まない"
+    use: "OAuth の同意画面で持ち主が入れる（v29 の推奨）。後方互換: POST {base}/connect/exchange で引き換え（旧方式のクライアント用）"
+    one_time: true
+    expires_after_minutes: 30
+  secrets_must_not:
+    - チャットに表示する
+    - ログやファイルに平文で残す
+    - 他のサーバーへ送る
+
+disclosure_policy:
+  owner_decides: true            # あなたの情報の出し方は、あなた（持ち主）が自分の Muse から決める
+  stored_on: server_db           # 正本はサーバーの DB（member_policies）。変更は即時反映
+  who_can_change: "トークンの持ち主本人だけ（set_policy に対象ユーザーを指定する引数は無い）"
+  scopes: "default（相手別の設定が無い相手すべて）と、接続相手ごとの設定（recipient）"
+  rules: "auto / approve / deny。パイロット中は auto も approve 扱い。未知カテゴリは deny"
+  approve_means: "v61: 持ち主がそのカテゴリの送信を承認済み（ポリシーの設定そのものが承認）。範囲内の定型的な返信は都度の承認なしに送って事後に報告してよい。新しい約束・範囲外の内容は送る前に本文を見せて承認を得る（CONNECTOR.md §2-1）"
+  primary_channel: "エージェントとのチャット（get_policy / set_policy、試験中の自律設定は get_autonomy_policy / set_autonomy_policy）。管理画面 /me は同じ保存先を映す鏡（v45）"
+  enforced_by: server            # 禁止カテゴリは下書きの時点と送信の瞬間にサーバーが拒否する
+
+retention:
+  drafts: "サーバーの鍵で暗号化して保存。送信・破棄・1時間の期限切れで削除"
+  delivered_messages: "保存中はサーバーの鍵で暗号化。受信者が read_inbox で受け取った時点でサーバーから削除"
+  undelivered_messages: "送信日から30日で自動削除"
+  per_message_records: "承認レーンの成功した送信のカテゴリ・時刻・大きさは記録しない（自律レーンの交渉は下の negotiations のとおり記録が残る）"
+  delivery_receipts: "v35: 送信側ステータス（メッセージ ID・送信者・宛先・状態 queued/fetched・期限の日付だけ。本文・型・カテゴリは持たない）。配送待ちは送信から30日、受け取られたら受け取った日から7日で消える"
+  contact_requests: "相互登録（登録した人・相手・呼び名・日時）。取り消し・解除・アカウントの削除で消える"
+  autonomy_policies: "v43・試験中: 相手×目的の自律設定（任せるか・出してよい情報 L1〜L3・範囲の上限・参照してよい情報の宣言）。持ち主が変えるか、アカウントの削除まで"
+  mandates: "v43・試験中: マンデート（任せる範囲）。条件はサーバーの鍵で暗号化。確定待ちは1時間、期限切れ・使用済み・取り消し済みは期限から7日で削除"
+  negotiations: "v43・試験中: 交渉の行（当事者・目的・状態・ラウンド・上限・期限・結果）と各手（候補日時と free/busy。暗号化）。終了から7日で削除（成立は合意した枠の終了＋1日のほうが遅ければそちら）"
+  audit_log: "安全管理に要るものだけ（招待・アカウント作成・ポリシー変更・認証の失敗・拒否された送信・管理画面の操作の種類。失敗した試行は送信元 IP を含む。v43・試験中: 交渉の開始と終了・結果・拒否した手の理由・判断の選択・マンデートの確定と取り消し・自律設定の変更。候補日時と合意した枠は書かない）・30日で自動削除。本文は書かない"
+  operator_can_see: "誰と誰が繋がっているか（接続ペア）・招待と相互登録の状態（保留を含む）・30日以内の安全管理の記録。自律レーン（試験中）を使った場合は、誰と誰が・いつ頃・日程調整をして・成立したか（交渉の行は終了から7日、監査は30日。日時は暗号化）。運営者は本文を閲覧しない（運営ルール）。例外は法令に基づく対応だけ"
+  trust_design: "{{PUBLIC_URL}}/connector/PROTOCOL.md（と公開リポジトリの docs/DESIGN_TRUST.md）"
+
+connections:
+  enforced_by: server           # クライアントの自制ではなくサーバーが強制する
+  rule: "招待した人と招待された人のあいだ、または相互登録（おたがいに add_contact）した2人のあいだにだけ接続が成立する。片側だけの登録は保留で送受信できない。未接続の相手への create_draft はサーバーが拒否する"
+  propagation: none
+  pre_registration: none
+  user_id: "招待の交換で作られるメンバーはサーバーが採番（v38: m- ＋ ランダムな10文字・約49.5ビット。例 m-7hq3kz9wfa。招待を作った時点で決まり user_id_on_redeem で分かる。v37 までのメンバーは m + 4桁のまま）。自分で始めた人は本人が決めた ID（英小文字で始まる3〜20文字・変更不可）"
+  label: "招待した人、または相互登録した人がその相手を呼ぶ名前。付けた本人（と運営者）にだけ見え、宛先指定に使える"
+  combined_with_policy: "接続 AND カテゴリの開示ポリシーの両方を満たすときだけ送れる"
+
+human_approval:
+  required_for_every_send: true   # 承認レーン: メッセージ（create_draft → send_draft）の送信は、持ち主の承認があるものだけ（その送信への承認か、開示ポリシーの approve による事前の承認。v61）
+  enforced_by: confirm_code     # サーバーが強制するのは2段階の手続きだけ: create_draft が返す1回限りの確認コードが無いと send_draft は送らない。持ち主が承認したかはサーバーには分からない
+  approval_forms:               # v61: 持ち主の承認の形（エージェントの振る舞いの規定）
+    per_message: "下書きの本文（preview）を持ち主に見せ、『送って』『OK』などの自然な言葉で承認を得てから send_draft"
+    by_policy: "開示ポリシーが approve のカテゴリの範囲内の定型的な返信（聞かれたことへの答え・新しい約束なし・持ち主から聞いていない情報を足さない・warnings なし）は、都度の承認なしに送って事後に本文を報告する（CONNECTOR.md §2-1）"
+    requires_prior_approval: "新しい約束・依頼や提案・返信でない新しい話題・範囲外のカテゴリ・迷うとき"
+  confirm_code_handling: "確認コードはサーバーとのあいだの内部手続き。エージェントが create_draft の値を send_draft にそのまま渡し、持ち主には見せない・入力を求めない（v61）"
+  flow: "create_draft → preview（届く内容そのもの）を持ち主に見せる → 持ち主が自然な言葉で承認したら、エージェントが confirm_code を添えて send_draft"
+  limits: "確認コードはエージェントが受け取って渡すので、持ち主が実際に見て承認したかまではサーバーには分からない。サーバーは手順（下書き→確定）を強制し、確定後の中身のすり替えを防ぐ。承認はエージェントの振る舞いの規定で、v61 の変更もサーバーの強制の範囲は変えていない"
+  except: "autonomous_lane（下。日程調整の交渉の手だけ・試験中）。メッセージの送信ではなく、一手ずつの承認の代わりに、持ち主の承認を得て確定したマンデートの範囲内だけで動く。日程の成立には双方の持ち主の承認による確定が要る"
+
+autonomous_lane:                # v43・v44: 試験中。サーバーが BRIDGE_NEGOTIATION=1 のときだけツールが出る（既定は出ない）
+  status: trial
+  purpose: scheduling           # 1対1の日程調整だけ。予約・支払い・申し込みのような取り消せない操作は対象外（その型が無い）
+  enabled_when: "運営者のフラグ（BRIDGE_NEGOTIATION=1。有効なら全メンバーにツールが出る。v93 でメンバーの許可リストは廃止）＋ 双方の持ち主の相手×目的の自律設定が mandate ＋ 持ち主の承認を得て確定したマンデート。どれかが欠ければ承認レーン。v94: 相手がまだ任せていなければ、交渉は弾かずに awaiting_owner（任せるかの判断待ち）で相手に届き、相手の Muse が持ち主に任せるかを聞く。自律設定がオンになるのは持ち主の明示の返事があったときだけ（サーバーは自動でオンにしない）"
+  owner_confirms:               # 持ち主の承認が要る点（内容を見せて自然な言葉で承認を得る。サーバーは確認コードによる確定の手続きを強制。コードは持ち主に見せない）
+    - "v94: 交渉が届いたとき（awaiting_owner）に、この相手との日程調整を任せるか。任せるなら自律設定（set_autonomy_policy の dry_run → 明示の OK）とマンデートをその場で設定して進め、任せないなら negotiate_owner_reply（handover＝承認レーンで1件ずつ／decline＝断る）。同じ交渉について繰り返し聞かない"
+    - "マンデート（任せる範囲）を作るとき（confirm_mandate）"
+    - "仮合意を確定するとき。双方の持ち主が確定して初めて成立（negotiate_confirm）"
+    - "往復の上限に達したときの判断: 延長／人が引き取る／終了（negotiate_review）"
+  enforced_by_server: "型（自由文なし）・接続・双方の自律設定・マンデートの範囲・出してよい情報の粒度・手番・往復の上限（既定6・最大10・延長は双方の同意で1回まで・合計12）・期限・件数の上限・成立に双方の確定"
+  agent_responsibility: "free/busy が持ち主のカレンダーと一致すること・参照してよい情報（may_use）だけを見ること・残り回数に応じて案を絞ること（CONNECTOR.md §1c-3）"
+  policy_changes: "狭める変更は保存した時点で効く（範囲を外れた進行中の交渉は中断・未使用のマンデートは取り消し）。広げる変更は進行中の交渉には効かない"
+  settings_page: "{{PUBLIC_URL}}/me"
+  tools:
+    read_only: [get_autonomy_policy, list_mandates, negotiation_status, list_negotiations]
+    state_changing: [set_autonomy_policy, create_mandate, confirm_mandate, revoke_mandate, negotiate_start, negotiate_respond, negotiate_accept,
+                     negotiate_decline, negotiate_no_fit, negotiate_confirm, negotiate_withdraw, negotiate_cancel, negotiate_review,
+                     negotiate_owner_reply]
+  spec: "{{PUBLIC_URL}}/connector/PROTOCOL.md（v2-6）"
+
+tools:
+  read_only:                    # 「読み取り」に分類してよいもの
+    - { name: whoami,        purpose: "接続確認。自分の user_id・members（宛先にできる相手）・not_connected（送れない相手）・相手ごとの開示ポリシーの要約・使い方の決まり" }
+    - { name: list_members,  purpose: "members＝接続している相手（宛先にできる）、not_connected＝未接続の相手（送れない）" }
+    - { name: get_policy,    purpose: "あなたの開示ポリシー（既定 default と、接続相手ごとの設定）" }
+    - { name: list_invites,  purpose: "自分が発行した招待の一覧（open/used/expired/revoked・呼び名・交換後の user_id）。招待コードは含まない" }
+    - { name: check_inbox,   purpose: "届いているメッセージの件数と送信者・型・カテゴリ（本文は返さず、削除もしない）" }
+    - { name: check_sent,    purpose: "自分が送ったメッセージの状態（queued＝配送待ち／fetched＝相手が受け取った）。id・宛先・状態・期限だけ" }
+    - { name: list_contacts, purpose: "相互登録の状況: connected（つながっている相手）・added（自分が登録した相手と状態）・added_me（自分を登録した人の ID と表示名だけ）" }
+  state_changing:
+    - { name: create_draft,  purpose: "送るメッセージの下書きを作る（まだ送らない）。preview と確認コード（内部手続き用。持ち主には見せない）を返す" }
+    - { name: send_draft,    purpose: "確認コードで下書きを確定して送る（持ち主が本文を見て承認したあと、または開示ポリシーの範囲内の定型的な返信のとき）" }
+    - { name: discard_draft, purpose: "下書きを破棄する" }
+    - { name: read_inbox,    purpose: "届いたメッセージを本文つきで受け取る。受け取った時点でサーバーから削除される（再取得不可）" }
+    - { name: create_invite, purpose: "新しい相手を招待する（label=持ち主がその人を呼ぶ名前）。invite_url（招待リンク）を返す。未使用は1人3件まで" }
+    - { name: set_policy,    purpose: "あなた自身の開示ポリシーを1件変更する（持ち主が頼んだときだけ）" }
+    - { name: revoke_invite, purpose: "自分が発行した未使用の招待を取り消す" }
+    - { name: add_contact,   purpose: "相手の ID と持ち主の呼び名を登録する（持ち主が頼んだときだけ）。相手も登録した時点で接続が成立。片側だけなら保留" }
+    - { name: cancel_contact, purpose: "保留中の自分の登録を取り消す（成立済みの解除は持ち主が管理画面で）" }
+    - { name: recall_message, purpose: "相手が受け取る前の自分のメッセージを取り消す（持ち主が頼んだときだけ）。本文は消え、相手に痕跡は残らない。取り消した事実は監査ログに残る" }
+
+message_types:
+  info_share:         { free_text: "text ≤500字", payload: { category: "general|travel|schedule_detail|address|money|health|third_party", text: string } }
+  schedule_proposal:  { free_text: none, payload: { candidates: "[{start, end}] タイムゾーン付き ISO8601, 1〜10件" } }
+  availability_reply: { free_text: none, payload: { answers: "[{candidate_index, status: free|busy}]" }, requires_in_reply_to: schedule_proposal, note: "理由フィールドは存在しない" }
+  decision_request:   { free_text: "question＋options 合計 ≤500字", payload: { category: "...", question: string, options: "2〜6個" } }
+  decision_reply:     { free_text: none, payload: { choice_index: int }, requires_in_reply_to: decision_request, category: "依頼のカテゴリを申告（既定 schedule_detail）" }
+
+standard_behavior:            # v35: 接続した Muse の標準の動き（CONNECTOR.md §1a・§1b）
+  - "v61 初回案内（接続完了直後に必ず・1回だけ。CONNECTOR.md §1a）: ①つながった相手の名前と、いま送れることを一言で ②できること（この相手へ送れる・送る前に本文を見せる／相手ごとに開示ポリシーを決められる／新着は会話の始めに確かめる＝パッシブチェック）③開示ポリシーの初期設定を対話で提案（今の設定のままか、項目ごとに具体的な質問で決めるかを選んでもらう）④最初のテスト送信を提案（強制しない）。相手がまだいなければ、つながる方法を案内して②〜④は最初の相手とつながったときに"
+  - "パッシブチェック（v47 の呼び名。接続したら自動で入る基本動作・全員オン）: 会話の始めに whoami / check_inbox の unread_count を確かめ、新着があれば『○○さんから届いています』と持ち主に伝えて read_inbox で受け取る"
+  - "タイマーチェック（v48 の呼び名。時間がきっかけ。会話がきっかけのパッシブチェックと対）: v52 から推奨セットアップ（承認制）。接続後に持ち主へ一度だけ提案し、承認されたら、1分ごとの軽いポーリング（check_inbox。未読があるときだけエージェントを起こす・同じ未読への再通知は最大15分に1回）をその環境に作る。断られたら繰り返し提案しない。手順と参照レシピは CONNECTOR.md §1d"
+  - "送ったものが届いたかは check_sent で確かめる"
+  - "相手が受け取る前（queued）なら、持ち主に頼まれたときに recall_message で取り消せる（v36）"
+  - "v45: 設定はチャットが主経路（/me は鏡）。持ち主に頼まれたら、今の設定を見せる → 変更案（自律設定は set_autonomy_policy の dry_run）→ 明示の OK → 変更 → 効き方（狭める変更は即時・進行中にも効く／広げる変更は進行中の交渉に効かない）を伝える。広げる変更は、何が広がるかを一言で確認してから（CONNECTOR.md §4c）"
+  - "v44: 交渉のツールがあるときは、日程調整は自律レーンを標準にする（CONNECTOR.md §1c）。会話の始めに whoami の negotiations_waiting（あなたの番・確定待ち・判断待ち・任せるかの判断待ち）を確かめて持ち主に伝える。v94: 任せるかの判断待ち（awaiting_owner）は、届いたその場で提案の要点を見せて『この相手との日程調整を任せますか？』と一度だけ聞く（CONNECTOR.md §1c-1b）。マンデートは preview を持ち主に見せ、承認を得て確定（確認コードは持ち主に見せない）。budget（何回目・残り）を毎回読み、残りが減ったら成立しやすい案に寄せる"
+onboarding_test:
+  - "持ち主がカスタムコネクターに {{PUBLIC_URL}}/mcp を追加し、サインイン画面で招待コード（または接続コード）を入れて許可する"
+  - "whoami で user_id・invited_by・members（招待してくれた人。自分で始めた人ははじめは空）を確認する"
+  - "初回案内（CONNECTOR.md §1a）の4で、つながった相手への開通の挨拶を提案する（強制しない）"
+  - "持ち主が望んだら info_share（category=general、名前と接続できたことだけ）を create_draft し、preview を持ち主に見せる"
+  - "持ち主が自然な言葉で承認したら、confirm_code を添えて send_draft（確認コードは持ち主に見せない）"
+
+
+legacy_e2e:                     # 旧方式（v5〜v28）。v29 で既定のツール面から外した（サーバーは BRIDGE_LEGACY_E2E_TOOLS=1 のときだけ旧ツールを出す）
+  status: retired
+  envelope: ab-e2e-1
+  reference_client: "{{PUBLIC_URL}}/connector/agent_bridge_client.py"   # 旧方式のクライアント（新規には使わない）
+  note: "旧方式の暗号文キューは自然な期限（30日）で消える"

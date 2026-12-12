@@ -1,0 +1,80 @@
+{
+  "_comment": "auto=将来の自動化用(パイロット中は approve 扱い) / approve=都度承認 / deny=送信禁止。recipients に無い宛先は default が適用される。未知カテゴリは deny。",
+  "pilot_mode": true,
+  "users": {
+    "hayato": {
+      "default": {
+        "general": "approve",
+        "availability": "auto",
+        "travel": "approve",
+        "schedule_detail": "deny",
+        "address": "deny",
+        "money": "deny",
+        "health": "deny",
+        "third_party": "deny"
+      },
+      "recipients": {
+        "alice": {
+          "general": "approve",
+          "availability": "auto",
+          "travel": "approve",
+          "schedule_detail": "approve",
+          "address": "deny",
+          "money": "deny",
+          "health": "deny",
+          "third_party": "deny"
+        }
+      }
+    },
+    "alice": {
+      "default": {
+        "general": "approve",
+        "availability": "auto",
+        "travel": "approve",
+        "schedule_detail": "deny",
+        "address": "deny",
+        "money": "deny",
+        "health": "deny",
+        "third_party": "deny"
+      },
+      "recipients": {
+        "hayato": {
+          "general": "approve",
+          "availability": "auto",
+          "travel": "approve",
+          "schedule_detail": "approve",
+          "address": "deny",
+          "money": "deny",
+          "health": "deny",
+          "third_party": "deny"
+        }
+      }
+    },
+    "senpai1": {
+      "default": {
+        "general": "approve",
+        "availability": "auto",
+        "travel": "approve",
+        "schedule_detail": "deny",
+        "address": "deny",
+        "money": "deny",
+        "health": "deny",
+        "third_party": "deny"
+      },
+      "recipients": {}
+    },
+    "senpai2": {
+      "default": {
+        "general": "approve",
+        "availability": "auto",
+        "travel": "approve",
+        "schedule_detail": "deny",
+        "address": "deny",
+        "money": "deny",
+        "health": "deny",
+        "third_party": "deny"
+      },
+      "recipients": {}
+    }
+  }
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+# v23: コンテナの中で運用スクリプト（scripts/*.py）を、サーバーと同じ非 root ユーザーで動かす。
+#   例: fly ssh console -C "ab-admin gen_invite.py 呼び名"
+#       fly ssh console -C "ab-admin members.py list"
+# root のまま動かすと DB の補助ファイル（-wal / -shm）が root 所有になり、サーバーが書けなくなることがあるため。
+set -eu
+[ $# -ge 1 ] || { echo "使い方: ab-admin <scripts/ のファイル名> [引数...]" >&2; exit 2; }
+script="$1"; shift
+case "$script" in */*|.*) echo "scripts/ 直下のファイル名だけを指定してください" >&2; exit 2;; esac
+if [ "$(id -u)" = "0" ]; then
+  exec setpriv --reuid=app --regid=app --init-groups /app/.venv/bin/python "/app/scripts/$script" "$@"
+fi
+exec /app/.venv/bin/python "/app/scripts/$script" "$@"

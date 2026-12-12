@@ -1,0 +1,16 @@
+# イメージに入れないもの（秘密・実行時データ・開発用）。運営者のトークン（config/users.json）や DB を絶対に入れない
+.git
+.venv
+**/__pycache__
+config/
+data/
+*.db
+*.db-*
+*.log
+docs/
+scripts/deploy/agent-bridge.env
+scripts/deploy/agent-bridge.service
+.python-version
+TASK*.md
+PROGRESS.md
+TEST_RESULT.md
