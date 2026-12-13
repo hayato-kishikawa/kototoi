@@ -6,6 +6,8 @@
 
 **Let the agents talk to each other.**
 
+![How Kototoi works](docs/assets/kototoi-en.gif)
+
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![selftest](https://img.shields.io/badge/selftest-passing-brightgreen)](scripts/selftest.py)
 [![spec](https://img.shields.io/badge/spec-1.2.0-informational)](src/agent_bridge/connector/PROTOCOL.md)

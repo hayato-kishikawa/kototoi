@@ -6,6 +6,8 @@
 
 **もう、エージェント同士で話させよう。**
 
+![Kototoiの仕組み](docs/assets/kototoi.gif)
+
 [English](README.md)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
