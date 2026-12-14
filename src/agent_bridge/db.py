@@ -1490,17 +1490,21 @@ class Store:
 
     # ---- v33: 自分で始める（招待なしのアカウント作成） -------------------------------------------------
     def create_self_member(
-        self, uid: str, display_name: str, token_sha256: str, ip: str | None
+        self, uid: str | None, display_name: str, token_sha256: str, ip: str | None
     ) -> tuple[dict | None, str]:
-        """本人が決めた ID と表示名でメンバーを作る（接続ペアは作らない）。戻り値 (結果, reason)。reason: ok / taken。
-        ID の文字種・予約語の検査は呼び出し側（accounts.validate_user_id）で済ませておくこと。"""
+        """表示名でメンバーを作る（接続ペアは作らない）。戻り値 (結果, reason)。reason: ok / taken。
+        uid=None（/connect/start の経路。2026-12-14 から）は、招待と同じ方式（m- ＋ 10文字）でサーバーが ID を採番する。採番は同じ
+        トランザクションの中で、既存メンバー・招待の予定 ID と衝突しない値を引き直して決める（_fresh_member_id_locked）。
+        uid を渡す（運営者の道具など）ときは、ID の文字種・予約語の検査を呼び出し側（accounts.validate_user_id）で済ませておくこと。"""
         ts = now_iso()
-        name = clean_name(display_name, DISPLAY_NAME_MAX) or uid
         import secrets as _s
 
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                if uid is None:
+                    uid = self._fresh_member_id_locked()
+                name = clean_name(display_name, DISPLAY_NAME_MAX) or uid
                 if self._conn.execute("SELECT 1 FROM users WHERE lower(name)=lower(?)", (uid,)).fetchone():
                     self._conn.execute("COMMIT")
                     return None, "taken"

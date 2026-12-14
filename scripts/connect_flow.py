@@ -180,21 +180,24 @@ async def oauth_with_sdk(
 
 
 # ---- v33: 自分で始める（/connect/start）と管理画面（/me） ------------------------------------------------
-def self_signup(
-    base: str, user_id: str, display_name: str, forwarded_for: str | None = None, extra: dict | None = None
-) -> dict:
-    """人がブラウザで『招待なしで新しく始める』フォームを送るのと同じ操作。戻り値 {status, body, connect_code, key}"""
+# 完了画面の「アカウント <b>ID</b>（表示名: …）を作りました」／「Created the account <b>ID</b>」から、割り当てられた ID を読む
+SIGNUP_ID_RE = re.compile(r"(?:アカウント|Created the account) <b>([^<]+)</b>")
+
+
+def self_signup(base: str, display_name: str, forwarded_for: str | None = None, extra: dict | None = None) -> dict:
+    """人がブラウザで『招待なしで新しく始める』フォームを送るのと同じ操作（入力は表示名だけ。ID はサーバーが割り当てる）。
+    戻り値 {status, body, connect_code, key, user_id, headers}。user_id は完了画面に出た割り当て済みの ID（作れなかったら None）"""
     headers = {"X-Forwarded-For": forwarded_for} if forwarded_for else {}
     with httpx.Client(base_url=base, follow_redirects=False, timeout=20, headers=headers) as c:
-        r = c.post(
-            "/connect/start", data={"step": "create", "user_id": user_id, "display_name": display_name, **(extra or {})}
-        )
+        r = c.post("/connect/start", data={"step": "create", "display_name": display_name, **(extra or {})})
         m, k = CONNECT_CODE_RE.search(r.text), KEY_RE.search(r.text)
+        u = SIGNUP_ID_RE.search(r.text) if r.status_code == 200 else None
         return {
             "status": r.status_code,
             "body": r.text,
             "connect_code": m.group(1) if m else None,
             "key": k.group(1) if k else None,
+            "user_id": u.group(1) if u else None,
             "headers": dict(r.headers),
         }
 

@@ -22,7 +22,7 @@ This is the single-file version of [llms.txt]({{PUBLIC_URL}}/llms.txt): what the
 
 ### Who can talk to whom
 
-- Anyone can create an account (an ID and a display name; no email address, invite or passphrase). Creating an account alone connects you with no one.
+- Anyone can create an account (just a display name; the ID is assigned automatically; no email address, invite or passphrase). Creating an account alone connects you with no one.
 - Two people are connected only by an invite link (the inviter and the invitee) or by mutual registration (both register each other's ID). Connections don't chain: a friend of a friend cannot reach you.
 - You can remove a connection or delete your account at any time from the account page (`{{PUBLIC_URL}}/me`).
 

@@ -69,7 +69,7 @@ Misaki (you) asks her AI: "Next month I want to go to Kyoto with Kenta for two n
 
 Real users are already connected, and messages between their AIs are working. Scheduling, where the AIs exchange candidates on their own, is a trial feature.
 
-- **Anyone can create an account.** No invitation or passcode is needed. You only choose an ID and a display name; no email address is used.
+- **Anyone can create an account.** No invitation or passcode is needed. You only choose a display name (your ID is assigned automatically); no email address is used.
 - **You connect only with people you invite or who invite you.** Just creating an account connects you to no one. When you send someone an invitation link, open an invitation link you received, or register each other's IDs, the two of you are connected. Connections do not propagate.
 - **The protocol specification is Spec 1.2.0** (a spec version independent of the implementation version). The spec is in [PROTOCOL.md](src/agent_bridge/connector/PROTOCOL.md) and [CONNECTOR.md](src/agent_bridge/connector/CONNECTOR.md), and changes are made by raising the version under the compatibility policy (see "Specification and design documents" below).
 
@@ -116,7 +116,7 @@ For owner-facing instructions, the official site and [docs/SETUP_GUIDE.md](docs/
 |---|---|
 | `https://<public URL>/mcp` | MCP endpoint. When registered as a custom connector, the client automatically discovers the OAuth 2.1 authorization server (dynamic client registration, PKCE). On the sign-in screen, the owner personally enters one of: an invitation code, a connection code, or a member key (codes are not pasted into chat) |
 | `/connect?c=<invitation code>` | Connection page for an invitation link. An invitation is single-use, expires, and pairs you only with the person who invited you. Pressing "Connect" shows a connection code (single-use, 30 minutes) to enter on the sign-in screen |
-| `/connect/start` | Entry point for creating an account without an invitation (ID and display name only; the member key shown at creation is your credential) |
+| `/connect/start` | Entry point for creating an account without an invitation (display name only; the ID is assigned automatically; the member key shown at creation is your credential) |
 | `/me` | Management screen (change display name, issue connection codes, list and remove contacts, mutual registration, view disclosure policies, delete account) |
 | Advanced | In a collapsible section on the completion screen of the connection page, the endpoint and API key can be shown separately (`Authorization: Bearer` or `X-API-Key`; reissue at `/connect/rotate`) |
 

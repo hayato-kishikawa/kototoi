@@ -304,8 +304,8 @@ def main() -> int:
         )
         # v33: 自分で始める口 → 同意画面で接続コード → whoami。検証用メンバー B と相互登録（片側は保留・両側で成立）。
         # 管理画面で表示名の変更と解除をし、最後に管理画面から本人として完全削除する（実在メンバーは使わない）
-        sid = f"vfy-{os.urandom(3).hex()}"
-        su = CF.self_signup(BASE, sid, "検証（自分で始める）")
+        su = CF.self_signup(BASE, "検証（自分で始める）")
+        sid = su["user_id"] or ""
         who_s, tr_s = asyncio.run(CF.oauth_with_sdk(URL, api_key=su["connect_code"] or ""))
         tok_s = tr_s.pop("access_token", None) or ""
         if su["status"] == 200:
@@ -324,9 +324,10 @@ def main() -> int:
         er10, w_s = call_tool(tok_s, "whoami", {})
         er11, nf = call_tool(tok_s, "add_contact", {"user_id": "vfy-nobody-" + os.urandom(3).hex(), "label": "x"})
         check(
-            "外部経路（v33）: 招待なしで新しく始める（ID と表示名）→ 同意画面で接続コード → whoami（相手なし）。相互登録は片側だけなら保留（送れない）、相手も登録すると成立。存在しない ID は一律のエラー",
+            "外部経路（v33）: 招待なしで新しく始める（表示名だけ。ID は自動で割り当て）→ 同意画面で接続コード → whoami（相手なし）。相互登録は片側だけなら保留（送れない）、相手も登録すると成立。存在しない ID は一律のエラー",
             su["status"] == 200
             and su["key"]
+            and sid.startswith("m-")
             and who_s.get("user_id") == sid
             and who_s.get("members") == []
             and who_s.get("invited_by") is None

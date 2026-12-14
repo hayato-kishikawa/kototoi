@@ -941,7 +941,7 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             "個人情報は送らないでください。</p>"
         )
 
-    # ---- /connect/start（v33: 招待なしで新しく始める。本人がブラウザで ID と表示名を決める） ----------------
+    # ---- /connect/start（v33: 招待なしで新しく始める。本人は表示名だけを決め、ID はサーバーが採番する（2026-12-14 から）） ----
     def start_form(values: dict | None = None, error: str = "", en: bool = False) -> str:
         v = values or {}
         err = f'<p class="err" role="alert">{e(error)}</p>' if error else ""
@@ -957,15 +957,13 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
         )
         code_field = demo_field(v, en=False) + code_field
         return rf"""<h1>招待なしで新しく始める</h1>{lang_switch("/connect/start", False)}
-<p>自分の ID と表示名を決めて、アカウントを作ります。作成が済むと接続コードが出るので、あなたの Muse にコネクターを追加して接続します。</p>
+<p>表示名を決めて、アカウントを作ります。作成が済むと接続コードが出るので、あなたの Muse にコネクターを追加して接続します。</p>
 <div class="box"><ul>
 <li><b>メールアドレスも Google アカウントも使いません。</b>作成の最後に表示される<b>メンバーキー</b>が、あなたのアカウントの資格情報です。</li>
 <li>作っただけでは、誰ともつながっていません。相手とは、<b>おたがいに相手の ID を登録する（相互登録）</b>か、招待でつながります。</li>
-<li>ID はほかの人に見えます（相手があなたを登録するときに使います）。あとから変えられません。</li>
+<li><b>ID は自動で割り当てられ</b>、作成の最後に表示されます。相手があなたを登録するときに使います（ほかの人に見えます）。あとから変えられません。</li>
 </ul></div>{err}
 <form method="post" action="/connect/start"><input type="hidden" name="step" value="create">
-<label>あなたの ID（{e(accounts.ID_RULE_TEXT)}）<br><input type="text" name="user_id" maxlength="20" required autocomplete="off"
- autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9_\-]{{2,19}}" value="{e(v.get("user_id"))}"></label>
 <label>相手に見せる表示名（40文字まで）<br><input type="text" name="display_name" maxlength="40" required autocomplete="off" value="{e(v.get("display_name"))}"></label>
 {code_field}<div style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden" aria-hidden="true"><label>ウェブサイト（空のままにしてください）<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
 <button type="submit" class="big">アカウントを作る</button></form>
@@ -983,15 +981,13 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
         )
         code_field = demo_field(v, en=True) + code_field
         return rf"""<h1>Start on your own</h1>{lang_switch("/connect/start", True)}
-<p>Choose your ID and display name to create an account. When it is created, a connection code is shown; you then add the connector to your AI and connect with that code.</p>
+<p>Choose a display name to create an account. When it is created, a connection code is shown; you then add the connector to your AI and connect with that code.</p>
 <div class="box"><ul>
 <li><b>No email address or Google account is used.</b> The <b>member key</b> shown at the end is the credential for your account.</li>
 <li>Creating an account alone connects you with no one. You are connected with someone when <b>both of you register each other's ID (mutual registration)</b>, or through an invite.</li>
-<li>Your ID is visible to other people (they use it to register you). It cannot be changed later.</li>
+<li><b>Your ID is assigned automatically</b> and shown when the account is created. Other people use it to register you (it is visible to them). It cannot be changed later.</li>
 </ul></div>{err}
 <form method="post" action="/connect/start"><input type="hidden" name="step" value="create">{lang_hidden(True)}
-<label>Your ID ({e(accounts.ID_RULE_TEXT_EN)})<br><input type="text" name="user_id" maxlength="20" required autocomplete="off"
- autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9_\-]{{2,19}}" value="{e(v.get("user_id"))}"></label>
 <label>Display name shown to other people (up to 40 characters)<br><input type="text" name="display_name" maxlength="40" required autocomplete="off" value="{e(v.get("display_name"))}"></label>
 {code_field}<div style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden" aria-hidden="true"><label>Website (leave this empty)<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
 <button type="submit" class="big">Create account</button></form>
@@ -1025,37 +1021,22 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
                 return page("Start on your own", start_form(values, en_msg, en=True), status, lang="en")
             return page("新しく始める", start_form(values, ja), status)
 
-        uid = accounts.normalize_user_id(form.get("user_id"))[:40]
+        # ID はサーバーが採番する（2026-12-14 から）。フォームに user_id が付いてきても読まない
         display = str(form.get("display_name") or "").strip()
         # お試し相手のチェック（既定オン）。チェック欄を出したフォームから、チェックが付いて届いたときだけつなぐ
         want_demo = str(form.get("demo", "")) == "1"
-        values = {"user_id": uid, "display_name": display[:40], "demo": "1" if want_demo else "0"}
+        values = {"display_name": display[:40], "demo": "1" if want_demo else "0"}
         if str(form.get("website", "")).strip():
             store.audit(None, "member_self_signup_rejected", None, reason="honeypot", ip=ip)
             if en:
                 return page("Cannot create", '<p class="err">The account could not be created.</p>', 400, lang="en")
             return page("作成できません", '<p class="err">作成できませんでした。</p>', 400)
-        # v39: 合言葉ガード（有効なときだけ）。ID の検査より前に行う（合言葉を知らない人に ID の空き状況を教えない）。
+        # v39: 合言葉ガード（有効なときだけ）。ほかの検査より前に行う。
         # 未入力・不一致は同じ汎用文で、IP ごとの失敗スロットルに数える。合言葉の値はどこにも記録しない（理由だけ）
         if not accounts.signup_code_ok(form.get("signup_code")):
             limiter.fail(ip)
             store.audit(None, "member_self_signup_rejected", None, reason="signup_code", ip=ip)
             return again(values, accounts.SIGNUP_CODE_ERROR, accounts.SIGNUP_CODE_ERROR_EN, 403)
-        bad = accounts.validate_user_id(uid)
-        if bad == "format":
-            return again(
-                values,
-                f"ID は決まりに合わせてください（{accounts.ID_RULE_TEXT}）。",
-                f"The ID must follow the rule ({accounts.ID_RULE_TEXT_EN}).",
-                400,
-            )
-        if bad == "reserved":
-            return again(
-                values,
-                "その ID は使えません（予約されている語・招待で使う形です）。別の ID にしてください。",
-                "That ID cannot be used (it is a reserved word or has the form used for invites). Choose a different ID.",
-                400,
-            )
         if not display or len(display) > 40:
             return again(
                 values, "表示名を 1〜40 文字で入れてください。", "The display name must be 1–40 characters.", 400
@@ -1069,13 +1050,13 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
                 )
             return page("しばらくお待ちください", f'<p class="err">{e(accounts.SIGNUP_REJECT_MESSAGES[why])}</p>', 429)
         token = new_token()
-        res, _reason = store.create_self_member(uid, display, hash_token(token), ip)
-        if res is None:
-            limiter.fail(ip)
+        # 採番（衝突したら引き直す）と作成は同じトランザクション。採番する ID は招待と同じ形（m- ＋ 10文字）
+        res, _reason = store.create_self_member(None, display, hash_token(token), ip)
+        if res is None:  # 採番した ID が使われていることは無い（同じロックの中で空きを確かめている）。念のための守り
             return again(
                 values,
-                "その ID はすでに使われています。別の ID にしてください。",
-                "That ID is already taken. Choose a different ID.",
+                "アカウントを作れませんでした。もう一度試してください。",
+                "The account could not be created. Please try again.",
                 409,
             )
         if policies is not None:
@@ -1155,7 +1136,7 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             f"""<h1>{e(NAME_JA)}</h1>
 <p>ここからは、自分でアカウントを作って始められます。招待が届いている人は、その招待リンクを開いてください（招待してくれた人とつながる招待ページが開きます）。</p>{SUMMARY}
 <h2>自分で始める</h2>
-<p>招待がなくても、自分の ID と表示名を決めてアカウントを作れます。相手とは、おたがいの ID を登録するとつながります。</p>
+<p>招待がなくても、表示名を決めるだけでアカウントを作れます（ID は自動で割り当てられます）。相手とは、おたがいの ID を登録するとつながります。</p>
 <p><a href="/connect/start"><b>招待なしで新しく始める →</b></a></p>
 <p><small>すでに使っている人は <a href="/me">管理画面</a>（表示名の変更・接続コードの発行・相手の登録と解除・アカウントの削除）。
 キーを作り直したいときは <a href="/connect/rotate">キーの再発行</a>。</small></p>""",

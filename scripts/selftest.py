@@ -38,6 +38,7 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 ROOT = Path(__file__).resolve().parent.parent
 import connect_flow as CF  # scripts/ の検証用ヘルパー（接続ページ・招待リンク・OAuth）
 
+from agent_bridge import accounts as _accts
 from agent_bridge import e2e as server_e2e
 from agent_bridge.config import DEFAULT_USERS_PATH, ensure_owner_tokens, generate_users_file, load_users
 from agent_bridge.db import LegacySchemaError, Store
@@ -3141,9 +3142,12 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         gs = httpx.get(f"{base}/connect/start")
         gc = httpx.get(f"{base}/connect")
         rec.check(
-            "[v33][v54] /connect の入口は『自分で始める』だけ（v54 で『招待で始める』と招待コードの入力欄を撤去し、招待は届いたリンクから、と案内）。/connect/start は ID・表示名・ハニーポットだけのフォーム（メールアドレスなどの欄は無い・スクリプトなし）。/connect/start と管理画面のログインから『招待で始める』のリンクも外す",
+            "[v33][v54] /connect の入口は『自分で始める』だけ（v54 で『招待で始める』と招待コードの入力欄を撤去し、招待は届いたリンクから、と案内）。/connect/start は表示名・ハニーポットだけのフォーム（ID の入力欄は無い。2026-12-14 から自動採番。メールアドレスなどの欄は無い・スクリプトなし）。/connect/start と管理画面のログインから『招待で始める』のリンクも外す",
             gs.status_code == 200
-            and all(f'name="{n}"' in gs.text for n in ("user_id", "display_name", "website"))
+            and all(f'name="{n}"' in gs.text for n in ("display_name", "website"))
+            and 'name="user_id"' not in gs.text
+            and "ID は自動で割り当てられ" in gs.text
+            and "あとから変えられません" in gs.text
             and not re.search(r'type="email"|name="(email|mail|phone|password)"', gs.text)
             and "<script" not in gs.text
             and "メールアドレスも Google アカウントも使いません" in gs.text
@@ -3160,31 +3164,34 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and "招待で始める" not in httpx.get(f"{base}/me").text,
         )
 
-        ua33 = CF.self_signup(base, "s33-alice", "アリス33", forwarded_for=XS["a"])
-        ub33 = CF.self_signup(base, "s33-bob", "ボブ33", forwarded_for=XS["b"])
-        uc33 = CF.self_signup(base, "s33-carol", "キャロル33", forwarded_for=XS["c"])
+        ua33 = CF.self_signup(base, "アリス33", forwarded_for=XS["a"])
+        ub33 = CF.self_signup(base, "ボブ33", forwarded_for=XS["b"])
+        uc33 = CF.self_signup(base, "キャロル33", forwarded_for=XS["c"])
+        A33, B33, C33 = ua33["user_id"] or "", ub33["user_id"] or "", uc33["user_id"] or ""
         for u_ in (ua33, ub33, uc33):
             secrets_seen += [u_["connect_code"] or "", u_["key"] or ""]
         ka, kb, kc = ua33["key"] or "", ub33["key"] or "", uc33["key"] or ""
-        row_a = db_rows("SELECT name, display_name, role, invited_by, created_via FROM users WHERE name='s33-alice'")
+        row_a = db_rows(f"SELECT name, display_name, role, invited_by, created_via FROM users WHERE name='{A33}'")
         ev_a = [
             json.loads(d)
             for (d,) in db_rows("SELECT detail FROM audit_log WHERE event='member_self_signup' ORDER BY id")
         ]
         rec.check(
-            "[v33] 自分で始める: 本人が決めた ID と表示名でメンバーができ、既存メンバーと同じ接続コード（1回限り・30分）と、資格情報のメンバーキーが出る。"
+            "[v33][auto-id] 自分で始める: 表示名だけでメンバーができ（ID はサーバーが招待と同じ形 m- ＋ 10文字で採番し、完了画面に出す）、既存メンバーと同じ接続コード（1回限り・30分）と、資格情報のメンバーキーが出る。"
             "招待した人なし・接続ペアなし・開示ポリシーは初期値。作成は監査に事実だけ（ID と送信元。表示名は書かない）",
             ua33["status"] == 200
+            and all(re.fullmatch(r"m-[2-9a-hjkmnp-z]{10}", x_) for x_ in (A33, B33, C33))
+            and len({A33, B33, C33}) == 3
             and ua33["connect_code"]
             and ka.startswith("abr_")
             and "アカウントを作りました" in ua33["body"]
             and "1回限り・30分間有効" in ua33["body"]
             and "失くすと取り戻せません" in ua33["body"]
-            and row_a == [("s33-alice", "アリス33", "member", None, "self_signup")]
-            and db_rows("SELECT COUNT(*) FROM connections WHERE user_a='s33-alice' OR user_b='s33-alice'")[0][0] == 0
-            and db_rows("SELECT COUNT(*) FROM member_policies WHERE owner='s33-alice' AND recipient='*'")[0][0] > 0
-            and db_rows("SELECT source FROM agent_tokens WHERE user='s33-alice'") == [("self_signup",)]
-            and {"user": "s33-alice", "ip": XS["a"]} in ev_a
+            and row_a == [(A33, "アリス33", "member", None, "self_signup")]
+            and db_rows(f"SELECT COUNT(*) FROM connections WHERE user_a='{A33}' OR user_b='{A33}'")[0][0] == 0
+            and db_rows(f"SELECT COUNT(*) FROM member_policies WHERE owner='{A33}' AND recipient='*'")[0][0] > 0
+            and db_rows(f"SELECT source FROM agent_tokens WHERE user='{A33}'") == [("self_signup",)]
+            and {"user": A33, "ip": XS["a"]} in ev_a
             and "アリス33" not in json.dumps(ev_a, ensure_ascii=False)
             and ub33["status"] == 200
             and uc33["status"] == 200,
@@ -3196,43 +3203,60 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
         rec.check(
             "[v33] 作成後の接続コードを、コネクターの同意画面に本人が入れると接続でき（OAuth）、whoami は自分の ID・まだ相手なし。コードは使用済みになる",
-            who_a.get("user_id") == "s33-alice"
+            who_a.get("user_id") == A33
             and who_a.get("members") == []
             and who_a.get("invited_by") is None
             and reuse.status_code == 401,
             json.dumps(tr_a, ensure_ascii=False),
         )
 
-        def signup_err(uid, ip, name="テスト", extra=None):
-            return CF.self_signup(base, uid, name, forwarded_for=ip, extra=extra)
+        def signup_err(ip, name="テスト", extra=None):
+            return CF.self_signup(base, name, forwarded_for=ip, extra=extra)
 
+        # 2026-12-14 から ID は選ばない: フォームに user_id を付けて送っても読まない（使用中・予約語・形式違反・招待の形のどれでも）。
+        # 作成されるのは、送った値と無関係にサーバーが採番した ID
         n_users = db_rows("SELECT COUNT(*) FROM users")[0][0]
-        dup = [signup_err("s33-alice", XS["bad"]), signup_err("S33-Alice", XS["bad"])]
-        reserved = [
-            signup_err(x, XS["bad"]) for x in ("admin", "operator", "support", "root", "m0123", "admin2", "mcp")
-        ]
-        badfmt = [signup_err(x, XS["bad"]) for x in ("ab", "1abc", "has space", "a" * 21, "abc!", "ユーザー")]
-        noname = signup_err("s33-noname", XS["bad"], name="")
-        hp33 = signup_err("s33-honeypot", XS["hp"], extra={"website": "http://spam.example"})
+        sent_ids = [A33, "admin", "X!"]
+        ign = [signup_err(XS["bad"], name=f"無視{i}", extra={"user_id": x}) for i, x in enumerate(sent_ids)]
+        ign_ids = [r["user_id"] or "" for r in ign]
+        noname = signup_err(XS["hp"], name="")
+        hp33 = signup_err(XS["hp"], extra={"website": "http://spam.example"})
         xsite33 = httpx.post(
             f"{base}/connect/start",
-            data={"step": "create", "user_id": "s33-xsite", "display_name": "x"},
+            data={"step": "create", "display_name": "x"},
             headers={"Origin": "https://evil.example", "X-Forwarded-For": XS["bad"]},
         )
         rec.check(
-            "[v33] ID の規則: 重複（大文字小文字を問わない）は 409、予約語（admin / operator / support など）と招待の採番形（m+数字）は 400、"
-            "文字種・長さ（英小文字で始まる3〜20文字）違反・表示名なし・ハニーポット・他サイトからの送信は作らない",
-            all(r["status"] == 409 and "すでに使われています" in r["body"] for r in dup)
-            and all(r["status"] == 400 and "その ID は使えません" in r["body"] for r in reserved)
-            and all(r["status"] == 400 and "ID は" in r["body"] for r in badfmt)
+            "[auto-id] フォームに user_id を付けて送っても無視し（すでに使われている ID・予約語・形式違反のどれでも作成は成功）、"
+            "サーバーが採番した別々の ID（m- ＋ 10文字。validate_user_id(generated=True) を通る）になる。表示名なし・ハニーポット・他サイトからの送信は作らない",
+            all(r["status"] == 200 and r["key"] and r["connect_code"] for r in ign)
+            and all(re.fullmatch(r"m-[2-9a-hjkmnp-z]{10}", u_) for u_ in ign_ids)
+            and len(set(ign_ids) | {A33, B33, C33}) == 6
+            and all(_accts.validate_user_id(u_, generated=True) is None for u_ in ign_ids + [A33, B33, C33])
+            and db_rows("SELECT COUNT(*) FROM users WHERE name IN ('admin', 'x!', 'X!')")[0][0] == 0
             and noname["status"] == 400
             and hp33["status"] == 400
             and xsite33.status_code == 403
-            and all(r["key"] is None and r["connect_code"] is None for r in dup + reserved + badfmt + [noname, hp33])
-            and db_rows("SELECT COUNT(*) FROM users")[0][0] == n_users,
-            str([r["status"] for r in dup + reserved + badfmt]),
+            and all(r["key"] is None and r["connect_code"] is None for r in (noname, hp33))
+            and db_rows("SELECT COUNT(*) FROM users")[0][0] == n_users + 3,
+            str(ign_ids),
         )
-        rate33 = [signup_err(f"s33-rate{i}", XS["rate"]) for i in range(4)]
+        rec.check(
+            "[auto-id] validate_user_id: サーバーが採番した形（m- ＋ 紛れにくい31種×10）は generated=True のときだけ通る。"
+            "人が選ぶ ID としては従来どおり m- と m+数字は予約、generated=True でも形の違う m- や m+数字・予約語・形式違反は通さない",
+            _accts.validate_user_id("m-abcdefghjk") == "reserved"
+            and _accts.validate_user_id("m-abcdefghjk", generated=True) is None
+            and _accts.validate_user_id("m-abcdefghjl", generated=True) == "reserved"  # l は採番の文字に無い
+            and _accts.validate_user_id("m-abc", generated=True) == "reserved"
+            and _accts.validate_user_id("m0123", generated=True) == "reserved"
+            and _accts.validate_user_id("admin", generated=True) == "reserved"
+            and _accts.validate_user_id("X!", generated=True) == "format"
+            and _accts.validate_user_id("s33-alice") is None,
+        )
+        for r_ in ign:
+            secrets_seen += [r_["key"] or "", r_["connect_code"] or ""]
+            tool_script("members.py", "delete", r_["user_id"], "--confirm", r_["user_id"])
+        rate33 = [signup_err(XS["rate"], name=f"上限{i}") for i in range(4)]
         rl_ev = [
             json.loads(d)
             for (d,) in db_rows("SELECT detail FROM audit_log WHERE event='member_self_signup_rejected' ORDER BY id")
@@ -3241,26 +3265,26 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "[v33] 濫用対策: 同じ送信元からのアカウント作成は1時間に3件まで（4件目は 429 で作らない）。拒否は理由と送信元だけを記録",
             [r["status"] for r in rate33] == [200, 200, 200, 429]
             and rate33[3]["key"] is None
-            and db_rows("SELECT COUNT(*) FROM users WHERE name='s33-rate3'")[0][0] == 0
+            and rate33[3]["user_id"] is None
             and {"reason": "rate", "ip": XS["rate"]} in rl_ev
             and {"reason": "honeypot", "ip": XS["hp"]} in rl_ev,
         )
         for i in range(3):
             secrets_seen.append(rate33[i]["key"] or "")
-            tool_script("members.py", "delete", f"s33-rate{i}", "--confirm", f"s33-rate{i}")
+            tool_script("members.py", "delete", rate33[i]["user_id"], "--confirm", rate33[i]["user_id"])
 
         # ---- v63: 登録の門を開けたときの濫用対策（IPv6 は /64 単位・送信元ごとの24時間上限・全体の1時間上限） ----
-        v6_same = [signup_err(f"s63-v6n{i}", f"2001:db8:63:1::{i + 1:x}") for i in range(4)]
-        v6_other = signup_err("s63-v6other", "2001:db8:63:2::1")
+        v6_same = [signup_err(f"2001:db8:63:1::{i + 1:x}") for i in range(4)]
+        v6_other = signup_err("2001:db8:63:2::1")
         rec.check(
             "[v63] IPv6 の送信元は /64 単位で数える: 同じ /64 の中で末尾だけ変えても4件目は 429（作らない）。別の /64 からは作成できる",
             [r["status"] for r in v6_same] == [200, 200, 200, 429]
             and v6_same[3]["key"] is None
-            and db_rows("SELECT COUNT(*) FROM users WHERE name='s63-v6n3'")[0][0] == 0
+            and v6_same[3]["user_id"] is None
             and v6_other["status"] == 200,
             str([r["status"] for r in v6_same] + [v6_other["status"]]),
         )
-        for r_, u_ in [(v6_same[i], f"s63-v6n{i}") for i in range(3)] + [(v6_other, "s63-v6other")]:
+        for r_, u_ in [(r_, r_["user_id"]) for r_ in v6_same[:3] + [v6_other]]:
             secrets_seen.append(r_["key"] or "")
             tool_script("members.py", "delete", u_, "--confirm", u_)
         from agent_bridge import accounts as _acc
@@ -3293,13 +3317,13 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
 
         # 相互登録（MCP ツール）: A → B は保留。保留中は送受信もポリシーの相手別設定もできない
-        ad1 = payload(T(ka, "add_contact", {"user_id": "s33-bob", "label": "びーさん"}))
+        ad1 = payload(T(ka, "add_contact", {"user_id": B33, "label": "びーさん"}))
         draft_pending = T(
             ka,
             "create_draft",
-            {"to": "s33-bob", "type": "info_share", "payload": {"category": "general", "text": "保留中"}},
+            {"to": B33, "type": "info_share", "payload": {"category": "general", "text": "保留中"}},
         )
-        pol_pending = T(ka, "set_policy", {"category": "travel", "rule": "deny", "recipient": "s33-bob"})
+        pol_pending = T(ka, "set_policy", {"category": "travel", "rule": "deny", "recipient": B33})
         lc_b = payload(T(kb, "list_contacts", {}))
         who_b = payload(T(kb, "whoami", {}))
         rec.check(
@@ -3309,24 +3333,24 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and draft_pending.is_error
             and "接続していません" in err_text(draft_pending)
             and pol_pending.is_error
-            and db_rows("SELECT COUNT(*) FROM connections WHERE user_a='s33-alice' AND user_b='s33-bob'")[0][0] == 0
-            and lc_b["added_me"] == [{"user_id": "s33-alice", "display_name": "アリス33"}]
+            and db_rows(f"SELECT COUNT(*) FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")[0][0] == 0
+            and lc_b["added_me"] == [{"user_id": A33, "display_name": "アリス33"}]
             and lc_b["connected"] == []
             and lc_b["added"] == []
             and "びーさん" not in json.dumps(lc_b, ensure_ascii=False) + json.dumps(who_b, ensure_ascii=False)
             and who_b["members"] == [],
             json.dumps(lc_b, ensure_ascii=False),
         )
-        ad2 = payload(T(kb, "add_contact", {"user_id": "s33-alice", "label": "えーさん"}))
+        ad2 = payload(T(kb, "add_contact", {"user_id": A33, "label": "えーさん"}))
         who_a2, who_b2 = payload(T(ka, "whoami", {})), payload(T(kb, "whoami", {}))
         lc_a2 = payload(T(ka, "list_contacts", {}))
-        conn_row = db_rows("SELECT created_by FROM connections WHERE user_a='s33-alice' AND user_b='s33-bob'")
+        conn_row = db_rows(f"SELECT created_by FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")
         rec.check(
             "[v33] 相手も自分を登録した時点でペアが成立（created_by=mutual）。両方の whoami の members に相手が出て、呼び名はそれぞれ自分が付けたものだけが見える",
             ad2["status"] == "connected"
             and conn_row == [("mutual",)]
-            and [(m["user_id"], m.get("label")) for m in who_a2["members"]] == [("s33-bob", "びーさん")]
-            and [(m["user_id"], m.get("label")) for m in who_b2["members"]] == [("s33-alice", "えーさん")]
+            and [(m["user_id"], m.get("label")) for m in who_a2["members"]] == [(B33, "びーさん")]
+            and [(m["user_id"], m.get("label")) for m in who_b2["members"]] == [(A33, "えーさん")]
             and "えーさん" not in json.dumps(who_a2, ensure_ascii=False) + json.dumps(lc_a2, ensure_ascii=False)
             and "びーさん" not in json.dumps(who_b2, ensure_ascii=False)
             and lc_a2["connected"][0]["via"] == "mutual"
@@ -3337,7 +3361,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 ka,
                 "create_draft",
                 {
-                    "to": "s33-bob",
+                    "to": B33,
                     "type": "info_share",
                     "payload": {"category": "general", "text": "相互登録でつながりました"},
                 },
@@ -3349,13 +3373,13 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "[v33] 成立したペアは、招待のペアと同じ送受信（下書き → 確認コード → 送信 → 受信で削除）ができる。招待でできたペアは今までどおり（運営者⇔招待した人）",
             s33["status"] == "sent"
             and in33["count"] == 1
-            and in33["messages"][0]["from"] == "s33-alice"
+            and in33["messages"][0]["from"] == A33
             and in33["messages"][0]["payload"]["text"] == "相互登録でつながりました"
             and db_rows("SELECT created_by FROM connections WHERE user_a=? OR user_b=?", (ID["alice"], ID["alice"]))[0][
                 0
             ].startswith("invite:"),
         )
-        fails = [T(kc, "add_contact", {"user_id": x, "label": "だれか"}) for x in ("nobody-xyz", "s33-carol", "m9999")]
+        fails = [T(kc, "add_contact", {"user_id": x, "label": "だれか"}) for x in ("nobody-xyz", C33, "m9999")]
         ev_fail = [
             json.loads(d)
             for (d,) in db_rows("SELECT detail FROM audit_log WHERE event='contact_add_failed' ORDER BY id")
@@ -3369,15 +3393,15 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             f"{[err_text(r) for r in fails]} {ev_fail}",
         )
         many = [T(kc, "add_contact", {"user_id": f"nobody-{i}", "label": "x"}) for i in range(28)]
-        over = T(kc, "add_contact", {"user_id": "s33-alice", "label": "あふれ"})
+        over = T(kc, "add_contact", {"user_id": A33, "label": "あふれ"})
         rec.check(
             "[v33] 登録の試行にはメンバーごとのレート制限（1時間に30回）。超えると、実在する相手でも登録しない",
             all(r.is_error for r in many)
             and over.is_error
             and "試行が多すぎます" in err_text(over)
-            and db_rows("SELECT COUNT(*) FROM contact_requests WHERE owner='s33-carol'")[0][0] == 0,
+            and db_rows(f"SELECT COUNT(*) FROM contact_requests WHERE owner='{C33}'")[0][0] == 0,
         )
-        cc_conn = T(ka, "cancel_contact", {"user_id": "s33-bob"})
+        cc_conn = T(ka, "cancel_contact", {"user_id": B33})
         cc_none = T(ka, "cancel_contact", {"user_id": "nobody-xyz"})
         rec.check(
             "[v33] cancel_contact: 成立済みの相手は取り消せず（解除は管理画面）、登録のない相手はエラー",
@@ -3395,7 +3419,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "クッキーは HttpOnly・SameSite=Strict・Path=/me",
             bad_login.status_code == 401
             and dash.status_code == 200
-            and "s33-alice" in dash.text
+            and A33 in dash.text
             and "アリス33" in dash.text
             and "ボブ33" in dash.text
             and "びーさん" in dash.text
@@ -3419,9 +3443,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         rn = me.act("name", display_name="アリス改")
         ev_page = [
             json.loads(d)
-            for (d,) in db_rows(
-                "SELECT detail FROM audit_log WHERE event='member_page' AND actor='s33-alice' ORDER BY id"
-            )
+            for (d,) in db_rows(f"SELECT detail FROM audit_log WHERE event='member_page' AND actor='{A33}' ORDER BY id")
         ]
         rec.check(
             "[v33] 管理画面の操作は CSRF トークンと同一オリジンを確かめる。表示名の変更は即時に反映され、監査には操作の種類だけ（新しい表示名は書かない）",
@@ -3429,7 +3451,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and xorigin.status_code == 403
             and rn.status_code == 200
             and "表示名を変更しました" in rn.text
-            and db_rows("SELECT display_name FROM users WHERE name='s33-alice'") == [("アリス改",)]
+            and db_rows(f"SELECT display_name FROM users WHERE name='{A33}'") == [("アリス改",)]
             and {"action": "login"} in ev_page
             and {"action": "display_name"} in ev_page
             and "アリス改" not in json.dumps(ev_page, ensure_ascii=False)
@@ -3442,18 +3464,18 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         secrets_seen.append(new_code or "")
         who_new, _tr = asyncio.run(CF.oauth_with_sdk(url, api_key=new_code or "x", forwarded_for=XS["oauth"]))
         secrets_seen.append(_tr.pop("access_token", None) or "")
-        old_key_ok = payload(T(ka, "whoami", {}))["user_id"] == "s33-alice"
+        old_key_ok = payload(T(ka, "whoami", {}))["user_id"] == A33
         rec.check(
             "[v33] 管理画面から接続コードを発行でき（1回限り・30分）、別の端末としてその接続コードで同意画面から接続できる。今までのキーはそのまま使える",
             code_page.status_code == 200
             and new_code
             and "接続コードを発行しました" in code_page.text
-            and who_new.get("user_id") == "s33-alice"
+            and who_new.get("user_id") == A33
             and old_key_ok
-            and db_rows("SELECT COUNT(*) FROM agent_tokens WHERE user='s33-alice' AND source='me_code'")[0][0] == 1,
+            and db_rows(f"SELECT COUNT(*) FROM agent_tokens WHERE user='{A33}' AND source='me_code'")[0][0] == 1,
         )
         me.get()
-        add_p = me.act("add", target="s33-carol", label="しーさん")
+        add_p = me.act("add", target=C33, label="しーさん")
         dash2 = me.get()
         mc = CF.MePage(base, forwarded_for=XS["me2"])
         dash_c = mc.login(uc33["connect_code"] or "")  # キャロルは作成時の接続コード（未使用）で管理画面を開く
@@ -3464,36 +3486,35 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "[v33] 管理画面から相手を登録できる（保留として『追加した相手』に出る）。追加された側は、接続コードで開いた管理画面の『あなたを追加した人』で ID と表示名だけを見る（呼び名は見えない）。"
             "管理画面を開いた接続コードは使用済みになる",
             "相手もあなたを登録すると、つながります" in add_p.text
-            and "s33-carol" in dash2.text
+            and C33 in dash2.text
             and "相手の登録待ち" in dash2.text
             and dash_c.status_code == 200
             and "アリス改" in dash_c.text
-            and "s33-alice" in dash_c.text
+            and A33 in dash_c.text
             and "しーさん" not in dash_c.text
             and code_used.status_code == 401,
         )
-        cancel_p = me.act("cancel", target="s33-carol")
+        cancel_p = me.act("cancel", target=C33)
         dash_c2 = mc.get()
         rec.check(
             "[v33] 保留中の登録は管理画面から取り消せ、相手の『あなたを追加した人』からも消える",
             "登録を取り消しました" in cancel_p.text
-            and db_rows("SELECT COUNT(*) FROM contact_requests WHERE owner='s33-alice' AND target='s33-carol'")[0][0]
-            == 0
+            and db_rows(f"SELECT COUNT(*) FROM contact_requests WHERE owner='{A33}' AND target='{C33}'")[0][0] == 0
             and "アリス改" not in dash_c2.text,
         )
-        disc = me.act("disconnect", peer="s33-bob")
+        disc = me.act("disconnect", peer=B33)
         after_disc = T(
             ka,
             "create_draft",
-            {"to": "s33-bob", "type": "info_share", "payload": {"category": "general", "text": "解除後"}},
+            {"to": B33, "type": "info_share", "payload": {"category": "general", "text": "解除後"}},
         )
         rec.check(
             "[v33] つながりの解除: ペアと2人のあいだの相互登録（両方向）が消え、以後は送信できない（connection_denied に理由 self_disconnect）",
             "つながりを解除しました" in disc.text
             and after_disc.is_error
-            and db_rows("SELECT COUNT(*) FROM connections WHERE user_a='s33-alice' AND user_b='s33-bob'")[0][0] == 0
+            and db_rows(f"SELECT COUNT(*) FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")[0][0] == 0
             and db_rows(
-                "SELECT COUNT(*) FROM contact_requests WHERE (owner='s33-alice' AND target='s33-bob') OR (owner='s33-bob' AND target='s33-alice')"
+                f"SELECT COUNT(*) FROM contact_requests WHERE (owner='{A33}' AND target='{B33}') OR (owner='{B33}' AND target='{A33}')"
             )[0][0]
             == 0
             and any(
@@ -3503,9 +3524,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
         ev_page = [
             json.loads(d)["action"]
-            for (d,) in db_rows(
-                "SELECT detail FROM audit_log WHERE event='member_page' AND actor='s33-alice' ORDER BY id"
-            )
+            for (d,) in db_rows(f"SELECT detail FROM audit_log WHERE event='member_page' AND actor='{A33}' ORDER BY id")
         ]
         rec.check(
             "[v33] 管理画面の操作は監査に操作の種類だけを残す（member_page: login / display_name / connect_code / contact_add / contact_cancel / disconnect）",
@@ -3521,12 +3540,12 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
 
         # 削除（キーの再入力と ID の入力が必要）。削除の前に、ボブがアリスを再登録しておく（相手の登録も消えることを確かめる）
-        payload(T(kb, "add_contact", {"user_id": "s33-alice", "label": "えーさん"}))
-        del_wrong_key = me.act("delete", secret=kb, confirm_id="s33-alice")
-        del_wrong_id = me.act("delete", secret=ka, confirm_id="s33-bob")
-        still = db_rows("SELECT COUNT(*) FROM users WHERE name='s33-alice'")[0][0]
-        del_ok = me.act("delete", secret=ka, confirm_id="s33-alice")
-        res_a = Store(db_path).member_residue("s33-alice")
+        payload(T(kb, "add_contact", {"user_id": A33, "label": "えーさん"}))
+        del_wrong_key = me.act("delete", secret=kb, confirm_id=A33)
+        del_wrong_id = me.act("delete", secret=ka, confirm_id=B33)
+        still = db_rows(f"SELECT COUNT(*) FROM users WHERE name='{A33}'")[0][0]
+        del_ok = me.act("delete", secret=ka, confirm_id=A33)
+        res_a = Store(db_path).member_residue(A33)
         gone = T(kb, "list_contacts", {})
         del_ev = db_rows("SELECT actor, detail FROM audit_log WHERE event='member_deleted' ORDER BY id DESC LIMIT 1")
         rec.check(
@@ -3540,8 +3559,8 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and all(v == 0 for v in res_a.values())
             and "pac_me=" in del_ok.headers.get("set-cookie", "")
             and httpx.post(url, headers={"Authorization": f"Bearer {ka}"}, json={}).status_code == 401
-            and "s33-alice" not in json.dumps(payload(gone), ensure_ascii=False)
-            and del_ev == [("self:s33-alice", json.dumps({"user": "s33-alice"}))],
+            and A33 not in json.dumps(payload(gone), ensure_ascii=False)
+            and del_ev == [(f"self:{A33}", json.dumps({"user": A33}))],
             f"{res_a} {del_ev}",
         )
         mop = CF.MePage(base, forwarded_for=XS["op"])
@@ -3556,13 +3575,13 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
         for m_ in (me, mc, mop):
             m_.close()
-        for u_ in ("s33-bob", "s33-carol"):
+        for u_ in (B33, C33):
             tool_script("members.py", "delete", u_, "--confirm", u_)
         rec.check(
             "[v33] 検証用のメンバー（自分で始めた人）は最後に完全削除し、どの表にも残らない",
             all(
                 all(v == 0 for v in Store(db_path).member_residue(u_).values())
-                for u_ in ("s33-alice", "s33-bob", "s33-carol", "s33-rate0", "s33-rate1", "s33-rate2")
+                for u_ in [A33, B33, C33] + [r_["user_id"] for r_ in rate33[:3]] + ign_ids
             ),
         )
 
@@ -4233,7 +4252,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         rec.section = "signupcode"
         # ガード無効（このテストのメインのサーバーは BRIDGE_SIGNUP_CODE 未設定）: 入力欄は出ず、従来どおり作成できる
         g_off = httpx.get(f"{base}/connect/start")
-        off = CF.self_signup(base, "s39-off", "ガードなし", forwarded_for="198.51.100.90")
+        off = CF.self_signup(base, "ガードなし", forwarded_for="198.51.100.90")
         secrets_seen += [off["connect_code"] or "", off["key"] or ""]
         rec.check(
             "[v39] BRIDGE_SIGNUP_CODE が未設定なら現行どおり: /connect/start に合言葉の欄も案内も無く、合言葉なしで作成できる",
@@ -4242,7 +4261,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and off["status"] == 200
             and off["key"],
         )
-        tool_script("members.py", "delete", "s39-off", "--confirm", "s39-off")
+        tool_script("members.py", "delete", off["user_id"], "--confirm", off["user_id"])
         # ガード有効: 別のサーバーを、ランダムな合言葉（カナリアを兼ねる）で起動する
         signup_code = f"SC39-{os.urandom(6).hex()}-ひみつの合言葉"
         port3, db3, log3 = free_port(), tmp / "v39guard.db", tmp / "server-v39.log"
@@ -4260,29 +4279,25 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                     and "ベータ期間中のため、アカウントを作るには合言葉が必要です" in g_on.text
                     and signup_code not in g_on.text,
                 )
-                none_ = CF.self_signup(b3, "s39-none", "合言葉なし", forwarded_for="198.51.100.91")
+                none_ = CF.self_signup(b3, "合言葉なし", forwarded_for="198.51.100.91")
                 wrong = CF.self_signup(
-                    b3, "s39-wrong", "合言葉違い", forwarded_for="198.51.100.91", extra={"signup_code": "ちがう合言葉"}
+                    b3, "合言葉違い", forwarded_for="198.51.100.91", extra={"signup_code": "ちがう合言葉"}
                 )
-                taken_probe = CF.self_signup(
-                    b3, "admin", "予約語", forwarded_for="198.51.100.91", extra={"signup_code": "x"}
-                )
+                taken_probe = CF.self_signup(b3, "予約語", forwarded_for="198.51.100.91", extra={"signup_code": "x"})
                 rec.check(
-                    "[v39] 合言葉なし・誤った合言葉では作成できず、同じ汎用文（403）。ID の検査より前に止めるので、合言葉を知らない人には ID の可否も分からない",
+                    "[v39] 合言葉なし・誤った合言葉では作成できず、同じ汎用文（403）。ほかの検査より前に止める",
                     none_["status"] == wrong["status"] == taken_probe["status"] == 403
                     and all(
                         "アカウントを作成できませんでした。合言葉を確かめてください。" in r_["body"]
                         for r_ in (none_, wrong, taken_probe)
                     )
-                    and "その ID は使えません" not in taken_probe["body"]
                     and all(r_["key"] is None for r_ in (none_, wrong, taken_probe))
                     and "ちがう合言葉" not in wrong["body"]
-                    and sqlite3.connect(db3).execute("SELECT COUNT(*) FROM users WHERE name LIKE 's39-%'").fetchone()[0]
+                    and sqlite3.connect(db3).execute("SELECT COUNT(*) FROM users WHERE role='member'").fetchone()[0]
                     == 0,
                 )
                 ok3 = CF.self_signup(
                     b3,
-                    "s39-ok",
                     "合言葉あり",
                     forwarded_for="198.51.100.92",
                     extra={"signup_code": f"  {signup_code} "},
@@ -4296,13 +4311,12 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 for i_ in range(10):
                     CF.self_signup(
                         b3,
-                        f"s39-brute{i_}",
                         "総当たり",
                         forwarded_for="198.51.100.93",
                         extra={"signup_code": f"guess{i_}"},
                     )
                 blocked = CF.self_signup(
-                    b3, "s39-after", "止められる", forwarded_for="198.51.100.93", extra={"signup_code": signup_code}
+                    b3, "止められる", forwarded_for="198.51.100.93", extra={"signup_code": signup_code}
                 )
                 ev3 = [
                     json.loads(d)
@@ -4489,10 +4503,61 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and s38["status"] == "sent"
             and ac38["status"] == "pending",
         )
-        st38 = CF.self_signup(base, "m-abcdefghjk", "なりすまし", forwarded_for="198.51.100.99")
+        st38 = CF.self_signup(
+            base, "なりすまし", forwarded_for="198.51.100.99", extra={"user_id": ua38}
+        )  # 招待で作られた人の ID を指定して送る
+        secrets_seen += [st38["key"] or "", st38["connect_code"] or ""]
         rec.check(
-            "[v38] 自分で始める口では、招待の ID の形（m- で始まる）は予約語として使えない（サーバーの ID になりすませない）",
-            st38["status"] == 400 and "その ID は使えません" in st38["body"],
+            "[v38][auto-id] 自分で始める口では ID を指定できない: 招待で作られた人の ID（m- 形）を付けて送っても無視され、"
+            "別の新しい ID が採番される（既存のメンバーになりすませない）",
+            st38["status"] == 200
+            and RID.fullmatch(st38["user_id"] or "")
+            and st38["user_id"] not in (ua38, ub38)
+            and asyncio.run(CF.whoami(url, l38a["key"] or "x")).get("user_id") == ua38
+            and db_rows("SELECT display_name FROM users WHERE name=?", (ua38,)) != [("なりすまし",)],
+            str(st38["user_id"]),
+        )
+        tool_script("members.py", "delete", st38["user_id"], "--confirm", st38["user_id"])
+        # 採番の衝突: 既存メンバーの ID・招待の予定 ID と同じ値を引いたら引き直す（自分で始める口も招待と同じ採番）
+        import agent_bridge.db as _dbm
+
+        st_aid = Store(tmp / "autoid.db")
+        first_aid, _ = st_aid.create_self_member(None, "最初の人", "x" * 64, None)
+        inv_aid = st_aid.create_member_invite(
+            first_aid["user_id"], "予定の人", "y" * 64, "2099-01-01T00:00:00+00:00", first_aid["user_id"]
+        )
+        planned_aid = inv_aid["user_id_on_redeem"]
+        fresh_aid = "m-" + "z" * 10
+        seq_aid = [first_aid["user_id"], planned_aid, fresh_aid]
+        drawn_aid: list[str] = []
+        _orig_nmid = _dbm.new_member_id
+
+        def _scripted_nmid():
+            v_ = seq_aid.pop(0) if seq_aid else _orig_nmid()
+            drawn_aid.append(v_)
+            return v_
+
+        _dbm.new_member_id = _scripted_nmid
+        try:
+            second_aid, why_aid = st_aid.create_self_member(None, "2人目", "z" * 64, None)
+            _dbm.new_member_id = lambda: first_aid["user_id"]  # ずっと衝突する（実際には起きない）→ 作らずにエラー
+            try:
+                st_aid.create_self_member(None, "3人目", "w" * 64, None)
+                exhausted_aid = False
+            except RuntimeError:
+                exhausted_aid = True
+        finally:
+            _dbm.new_member_id = _orig_nmid
+        rec.check(
+            "[auto-id] 自分で始める口の採番: 引いた ID が既存メンバー・招待の予定 ID と衝突したら引き直し、空いている ID で作る"
+            "（同じロックとトランザクションの中で確かめる）。引き直しが尽きたら作らずにエラー（中途半端な行を残さない）",
+            RID.fullmatch(first_aid["user_id"])
+            and why_aid == "ok"
+            and second_aid["user_id"] == fresh_aid
+            and drawn_aid == [first_aid["user_id"], planned_aid, fresh_aid]
+            and exhausted_aid
+            and st_aid._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 2,
+            str(drawn_aid),
         )
         for u_ in (ua38, ub38, pend_uid, legacy_uid):
             tool_script("members.py", "delete", u_, "--confirm", u_)
@@ -6743,12 +6808,13 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 and r_.headers.get("content-language") == "en"
                 and "<title>Start on your own - " in r_.text
                 and "<h1>Start on your own</h1>" in r_.text
-                and "Your ID (" in r_.text
+                and "Your ID is assigned automatically" in r_.text
                 and "Display name shown to other people (up to 40 characters)" in r_.text
                 and ">Create account</button>" in r_.text
                 and "No email address or Google account is used." in r_.text
                 and 'action="/connect/start"' in r_.text
-                and all(f'name="{n_}"' in r_.text for n_ in ("step", "user_id", "display_name", "website"))
+                and all(f'name="{n_}"' in r_.text for n_ in ("step", "display_name", "website"))
+                and 'name="user_id"' not in r_.text
                 and 'name="lang" value="en"' in r_.text
                 and 'href="/connect/start?lang=ja"' in r_.text
                 and "Muse" not in r_.text
@@ -6772,11 +6838,11 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
 
         bad85 = httpx.post(
             f"{base}/connect/start",
-            data={"step": "create", "lang": "en", "user_id": "X!", "display_name": "Eve85"},
+            data={"step": "create", "lang": "en", "display_name": ""},
             headers={**XF85, "Origin": base},
         )
         su85 = CF.self_signup(
-            base, "v85-en-user", "Ellis85", forwarded_for="198.51.100.86", extra={"lang": "en"}
+            base, "Ellis85", forwarded_for="198.51.100.86", extra={"lang": "en"}
         )  # 英語のフォームの送信と同じ（hidden の lang=en）
         secrets_seen += [su85["connect_code"] or "", su85["key"] or ""]
         su85r = httpx.Response(su85["status"], text=su85["body"])
@@ -6784,7 +6850,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "[v85] /connect/start の英語のフォームからの送信: エラー画面と完了画面が英語。完了画面は接続コード・メンバーキーを日本語版と同じく出し、"
             "コネクターの追加先は /en/connector と同じ掲載パス（/mcp/directory）、サインイン画面の英語の欄名で案内する",
             bad85.status_code == 400
-            and "The ID must follow the rule (" in bad85.text
+            and "The display name must be 1–40 characters." in bad85.text
             and '<html lang="en">' in bad85.text
             and not ja_left85(bad85)
             and su85["status"] == 200
@@ -6841,7 +6907,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 x_ in dash85.text
                 for x_ in (
                     "<h1>Account page</h1>",
-                    "Your ID: <b>v85-en-user</b>",
+                    f"Your ID: <b>{su85['user_id']}</b>",
                     "Change display name (up to 40 characters)",
                     "<h2>Issue a connection code</h2>",
                     ">Issue a connection code</button>",
@@ -10548,10 +10614,10 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
         )
         return r.returncode, r.stdout + r.stderr
 
-    def signup(uid, demo: bool | None, xff):
+    def signup(name, demo: bool | None, xff):
         extra = {} if demo is None else ({"demo": "1"} if demo else {})
-        r = CF.self_signup(base, uid, f"{uid} さん", forwarded_for=xff, extra=extra)
-        assert r["status"] == 200 and r["key"], r["body"][-1500:]
+        r = CF.self_signup(base, f"{name} さん", forwarded_for=xff, extra=extra)
+        assert r["status"] == 200 and r["key"] and r["user_id"], r["body"][-1500:]
         secrets_seen.extend([r["key"], r["connect_code"] or ""])
         return r
 
@@ -10628,6 +10694,7 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
         g1e = httpx.get(f"{base}/connect/start", params={"lang": "en"})
         su_a = signup("demo-alice", True, "203.0.113.31")
         su_n = signup("demo-nopair", None, "203.0.113.32")  # チェックを外して送った（フォームに demo が無い）
+        DA, DN = su_a["user_id"], su_n["user_id"]
         ka, kn = su_a["key"], su_n["key"]
         rec.check(
             "[demo] 入口1: /connect/start に『お試し相手とつなぐ』チェック（既定オン）と『個人情報は送らないでください』の案内（日英）。"
@@ -10637,12 +10704,12 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
             and "個人情報は送らないでください" in g1.text
             and 'name="demo" value="1" checked' in g1e.text
             and "Do not send personal information" in g1e.text
-            and peers("demo-alice") == {demo}
+            and peers(DA) == {demo}
             and "お試し相手（kototoi-demo・自動応答のデモ）とつながっています" in su_a["body"]
             and "お試し相手に挨拶して" in su_a["body"]
-            and peers("demo-nopair") == set()
+            and peers(DN) == set()
             and "まだ誰ともつながっていません" in su_n["body"],
-            f"alice={peers('demo-alice')} nopair={peers('demo-nopair')}",
+            f"alice={peers(DA)} nopair={peers(DN)}",
         )
         mem = P(ka, "list_members")["members"]
         rec.check(
@@ -10940,7 +11007,7 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
             and "お試し相手とつながりました" in lp1.text
             and lp2.status_code == 200
             and "すでにお試し相手とつながっています" in lp2.text
-            and peers("demo-nopair") == {demo}
+            and peers(DN) == {demo}
             and lp_other.status_code == 404,
             f"{lg.status_code}/{lp_bad.status_code}/{lp1.status_code}/{lp2.status_code}/{lp_other.status_code}",
         )
@@ -10957,6 +11024,7 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
 
         # ---- 受け入れ5: レート制限（1日30通） ----
         su_r = signup("demo-rate", True, "203.0.113.34")
+        DR = su_r["user_id"]
         kr = su_r["key"]
         for i_ in range(29):
             send(kr, demo, "info_share", {"category": "general", "text": f"テスト {i_}"})
@@ -10983,8 +11051,8 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
             and ng32.is_error
             and "1日 30 通まで" in err_text(ng32)
             and "日本時間の0時" in err_text(ng32)
-            and db_rows("SELECT COUNT(*) FROM msg_queue WHERE sender='demo-rate' AND recipient=?", (demo,))[0][0] == 30
-            and db_rows("SELECT sent FROM demo_usage WHERE user='demo-rate'") == [(30,)]
+            and db_rows("SELECT COUNT(*) FROM msg_queue WHERE sender=? AND recipient=?", (DR, demo))[0][0] == 30
+            and db_rows("SELECT sent FROM demo_usage WHERE user=?", (DR,)) == [(30,)]
             and other_ok,
             err_text(ng31)[:160],
         )
@@ -11104,15 +11172,15 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
     rcd, outd = demo_script("disable")
     st_dis = Store(db_path)
     link_after = st_dis.peek_demo_link(invite_code_hash(D.PUBLIC_LINK_CODE))[1]
-    usage_before = st_dis.member_residue("demo-rate")["demo_usage"]
-    st_dis.delete_member("demo-rate", "selftest")
+    usage_before = st_dis.member_residue(DR)["demo_usage"]
+    st_dis.delete_member(DR, "selftest")
     rec.check(
         "[demo] demo_partner.py disable で入口を閉じる（デモリンクを失効・meta を外す）。メンバーを完全削除すると、1日の送信数の行も残らない",
         rcd == 0
         and st_dis.demo_member() is None
         and link_after == "revoked"
         and usage_before == 1
-        and not any(st_dis.member_residue("demo-rate").values()),
+        and not any(st_dis.member_residue(DR).values()),
         outd[-200:],
     )
 

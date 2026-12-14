@@ -74,11 +74,10 @@ RESERVED_IDS = frozenset(
         "kototoi",  # v72: 新しいサービス名
     }
 )
-# 招待で採番する ID（v37 までの m0007 など・v38 からの m-xxxxxxxxxx）と紛れないように
+# 人が選ぶ ID（運営者の道具などで渡すもの）が、サーバーが採番する ID（v37 までの m0007 など・v38 からの m-xxxxxxxxxx）と紛れないように
 INVITE_ID_RE = re.compile(r"^m\d+$|^m-")
-
-ID_RULE_TEXT = "英小文字で始まる 3〜20 文字。使えるのは英小文字・数字・ - ・ _"
-ID_RULE_TEXT_EN = "3–20 characters, starting with a lowercase letter (lowercase letters, digits, - and _)"
+# サーバーが採番する ID（招待と、2026-12-14 からは自分で始める口も）。db.MEMBER_ID_ALPHABET・MEMBER_ID_LEN と同じ形
+GENERATED_ID_RE = re.compile(r"m-[2-9a-hjkmnp-z]{10}")
 
 
 def signup_source_key(ip: str) -> str:
@@ -196,16 +195,15 @@ def signup_code_ok(entered) -> bool:
     )
 
 
-def normalize_user_id(value) -> str:
-    """前後の空白だけを落として小文字にする（途中の空白は消さずに、規則違反として扱う）。"""
-    return str(value or "").strip().lower()
-
-
-def validate_user_id(uid: str) -> str | None:
-    """問題があれば理由のキー（format / reserved）を返す。問題なければ None。"""
+def validate_user_id(uid: str, generated: bool = False) -> str | None:
+    """問題があれば理由のキー（format / reserved）を返す。問題なければ None。
+    generated=True はサーバーが採番した ID（db.new_member_id の m- ＋ 10文字）を確かめるとき。m- の形はサーバーの採番に
+    取ってあるので、そのときだけ通す（人が選んだ ID としては従来どおり予約扱い）。旧形式の m+数字 はどちらでも予約。"""
     if not USER_ID_RE.match(uid):
         return "format"
-    if uid in RESERVED_IDS or INVITE_ID_RE.match(uid) or uid.startswith(("admin", "operator", "support", "system")):
+    if uid in RESERVED_IDS or uid.startswith(("admin", "operator", "support", "system")):
+        return "reserved"
+    if INVITE_ID_RE.match(uid) and not (generated and GENERATED_ID_RE.fullmatch(uid)):
         return "reserved"
     return None
 

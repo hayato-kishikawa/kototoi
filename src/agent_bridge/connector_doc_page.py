@@ -144,7 +144,7 @@ def body(public_url: str) -> str:
 <h3>Creating an account</h3>
 <ul>
 <li><b>With an invite link</b> from someone who already uses {e(NAME)}: open the link. The invite code on that page is used on the sign-in page, and you are connected to the person who invited you.</li>
-<li><b>Without an invite</b>: create an account at <a href="/connect/start?lang=en">/connect/start</a> by choosing a user ID and a display name. At the end, the page shows your member key and a one-time <b>connection code</b> (starts with <code>abc2.</code>, valid for 30 minutes). Store the member key safely: there is no email to recover it with.</li>
+<li><b>Without an invite</b>: create an account at <a href="/connect/start?lang=en">/connect/start</a> by choosing a display name (your user ID is assigned automatically and cannot be changed). At the end, the page shows your user ID, your member key and a one-time <b>connection code</b> (starts with <code>abc2.</code>, valid for 30 minutes). Store the member key safely: there is no email to recover it with.</li>
 </ul>
 <h3>Which field to use on the sign-in page</h3>
 <ul>
