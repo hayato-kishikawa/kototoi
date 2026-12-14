@@ -27,6 +27,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import accounts, e2e
 from . import connector_mode as cm
+from . import demo as demo_mod
 from . import federation as fedm
 from . import guardrails as g
 from . import negotiation as ngm
@@ -323,6 +324,19 @@ def build_server(
         }
         if labels and m["name"] in labels:
             out["label"] = labels[m["name"]]  # v7: あなたがこの相手を招待したときに付けた呼び名（あなたにだけ見える）
+        if store.is_demo(m["name"]):
+            # お試し相手: 人ではなく、スクリプトが自動で返すデモ（受け付けるのは general / availability だけ・1日30通まで）
+            out["demo_partner"] = {
+                "automatic_replies": True,
+                "accepts_categories": list(demo_mod.ALLOWED_CATEGORIES),
+                "daily_limit": demo_mod.DAILY_LIMIT,
+                "kept_days": demo_mod.KEEP_DAYS,
+                "note": T(
+                    "お試し相手（自動応答のデモ）。人間ではなく、スクリプトが30秒ほどで返信する。個人情報は送らないこと",
+                    "Demo partner (automatic replies). Not a person: a script replies within about 30 seconds. "
+                    "Do not send personal information",
+                ),
+            }
         return out
 
     def key_view(k: dict | None) -> dict | None:
@@ -570,6 +584,13 @@ def build_server(
             log.warning("連邦の処理で例外: %s", type(ex).__name__)
             raise body_error(ex) from None
 
+    def demo_gate(me: str, cat: str) -> None:
+        """お試し相手（デモ）宛ての制限: 受け付けるカテゴリ（general / availability）と、1日の上限（送る前の確認）。"""
+        if cat not in demo_mod.ALLOWED_CATEGORIES:
+            reject(me, "send_rejected_demo_category", cat, "demo_category", T(*demo_mod.category_reject_text(cat)))
+        if store.demo_sent_today(me) >= demo_mod.DAILY_LIMIT:
+            reject(me, "send_rejected_demo_limit", cat, "demo_daily_limit", T(*demo_mod.limit_reject_text()))
+
     @tool()
     def create_draft(
         to: str,
@@ -637,6 +658,8 @@ def build_server(
                     f"Rejected by the disclosure policy: sending {cat} to {to} is forbidden",
                 ),
             )
+        if store.is_demo(to):
+            demo_gate(me, cat)
         code = cm.new_confirm_code()
         try:
             box = cm.seal(clean, "queue", me, to, type, cat)
@@ -714,9 +737,24 @@ def build_server(
                         "Rejected by the disclosure policy (sending became forbidden after the draft was created, so the draft was discarded)",
                     ),
                 )
+        to_demo = d is not None and store.is_demo(d["recipient"])
+        if to_demo:
+            # お試し相手宛て: カテゴリをもう一度確かめ、今日の上限の内側で1通を数える（送れなかったら戻す）
+            if d["category"] not in demo_mod.ALLOWED_CATEGORIES:
+                store.discard_draft(me, did)
+                demo_gate(me, d["category"])
+            if not store.demo_reserve_send(me):
+                reject(
+                    me, "send_rejected_demo_limit", d["category"], "demo_daily_limit", T(*demo_mod.limit_reject_text())
+                )
         sent, reason = store.send_draft(
             me, did, cm.confirm_hash(did, confirm_code), cm.MAX_CONFIRM_ATTEMPTS, cm.same_hash
         )
+        if to_demo:
+            if sent is None:
+                store.demo_refund_send(me)
+            else:
+                store.demo_stat("messages_to_demo")
         if sent is None:
             msg = (
                 {
@@ -1285,6 +1323,9 @@ def main() -> None:
     fed = getattr(store, "federation", None)
     if fed is not None:
         fed.start()  # v60: 連邦配送（再送を含む）のバックグラウンドスレッド
+    from .demo_bot import start_supervisor
+
+    start_supervisor(public_url)  # お試し相手のボット（BRIDGE_DEMO_BOT=1 のときだけ。別プロセスで、MCP 経由で動く）
     log.info(NAME + " (E2E) listening on http://%s:%d/mcp  public=%s", args.host, args.port, public_url)
     logging.getLogger("uvicorn.access").addFilter(_RedactLinkCodes())
     # v11: リクエストごとのアクセスログ（時刻・送信元）は出さない

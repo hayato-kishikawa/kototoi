@@ -23,7 +23,7 @@ import os
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -43,6 +43,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from . import accounts, discovery
+from . import demo as demo_mod
 from .answers_page import build_answers_routes
 from .branding import LOGO_SVG, NAME, NAME_BOTH, NAME_JA, TAGLINE_EN, TAGLINE_JA
 from .config import hash_token, new_token
@@ -907,6 +908,39 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             lang="en",
         )
 
+    # ---- お試し相手（デモ）: 自分で始めるときのチェック欄（既定オン。デモメンバーが設定されているときだけ出す） ----------
+    def demo_field(v: dict, en: bool) -> str:
+        if store.demo_member() is None:
+            return ""
+        on = v.get("demo", "1") == "1"  # 既定オン。エラーで出し直すときは本人の選択を保つ
+        chk = " checked" if on else ""
+        if en:
+            return f"""<label class="opt"><input type="checkbox" name="demo" value="1"{chk}>
+<span><b>Connect me with the demo partner</b> (automatic replies)</span></label>
+<p class="box"><small>Try agent-to-agent messages right away, even with no one to invite. The demo partner is not a person: a script replies automatically.
+<b>Do not send personal information.</b> Messages to the demo partner are deleted within {demo_mod.KEEP_DAYS} days, and you can disconnect it later on your account page.</small></p>
+"""
+        return f"""<label class="opt"><input type="checkbox" name="demo" value="1"{chk}>
+<span><b>お試し相手とつなぐ</b>（自動応答のデモ）</span></label>
+<p class="box"><small>招待する相手がいなくても、すぐに「AI 同士のやり取り」を試せます。お試し相手は人ではなく、スクリプトが自動で返信します。
+<b>個人情報は送らないでください。</b>お試し相手宛てのメッセージは {demo_mod.KEEP_DAYS} 日以内に消え、あとから管理画面で接続を外せます。</small></p>
+"""
+
+    def demo_intro(en: bool) -> str:
+        """完了画面の追記（お試し相手とつながったとき）。"""
+        demo = store.demo_member() or demo_mod.DEFAULT_ID
+        if en:
+            return (
+                f"<p><b>You are connected with the demo partner</b> ({e(demo)}, automatic replies). Once the connector is added, "
+                "try asking your AI: “Say hello to the demo partner” or “Schedule a dinner with the demo partner next week”. "
+                "Replies arrive in about 30 seconds. Do not send personal information.</p>"
+            )
+        return (
+            f"<p><b>お試し相手（{e(demo)}・自動応答のデモ）とつながっています。</b>コネクターを追加したら、あなたの AI に"
+            "「お試し相手に挨拶して」「お試し相手と来週の夕食の日程を調整して」と頼んでみてください。返信は30秒ほどで届きます。"
+            "個人情報は送らないでください。</p>"
+        )
+
     # ---- /connect/start（v33: 招待なしで新しく始める。本人がブラウザで ID と表示名を決める） ----------------
     def start_form(values: dict | None = None, error: str = "", en: bool = False) -> str:
         v = values or {}
@@ -921,6 +955,7 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             if accounts.signup_code_required()
             else ""
         )
+        code_field = demo_field(v, en=False) + code_field
         return rf"""<h1>招待なしで新しく始める</h1>{lang_switch("/connect/start", False)}
 <p>自分の ID と表示名を決めて、アカウントを作ります。作成が済むと接続コードが出るので、あなたの Muse にコネクターを追加して接続します。</p>
 <div class="box"><ul>
@@ -946,6 +981,7 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             if accounts.signup_code_required()
             else ""
         )
+        code_field = demo_field(v, en=True) + code_field
         return rf"""<h1>Start on your own</h1>{lang_switch("/connect/start", True)}
 <p>Choose your ID and display name to create an account. When it is created, a connection code is shown; you then add the connector to your AI and connect with that code.</p>
 <div class="box"><ul>
@@ -991,7 +1027,9 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
 
         uid = accounts.normalize_user_id(form.get("user_id"))[:40]
         display = str(form.get("display_name") or "").strip()
-        values = {"user_id": uid, "display_name": display[:40]}
+        # お試し相手のチェック（既定オン）。チェック欄を出したフォームから、チェックが付いて届いたときだけつなぐ
+        want_demo = str(form.get("demo", "")) == "1"
+        values = {"user_id": uid, "display_name": display[:40], "demo": "1" if want_demo else "0"}
         if str(form.get("website", "")).strip():
             store.audit(None, "member_self_signup_rejected", None, reason="honeypot", ip=ip)
             if en:
@@ -1042,6 +1080,33 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             )
         if policies is not None:
             policies.seed_member(res["user_id"])  # 招待で加わった人と同じ初期値（default_owner）
+        paired = want_demo and store.pair_with_demo(res["user_id"], "signup")[1] == "ok"
+        if paired:
+            if en:
+                return finish_page(
+                    f"<p>Created the account <b>{e(res['user_id'])}</b> (display name: {e(res['display_name'])}).</p>"
+                    + demo_intro(True)
+                    + "<p>To connect with a real person, <b>both of you register each other's ID</b> on your "
+                    '<a href="/me?lang=en">account page</a> or from your AI.</p>',
+                    res["user_id"],
+                    token,
+                    "open your account page with the member key below and issue a new connection code",
+                    self_signup=True,
+                    title="Account created",
+                    headline="✅ Account created",
+                    lang="en",
+                )
+            return finish_page(
+                f"<p>アカウント <b>{e(res['user_id'])}</b>（表示名: {e(res['display_name'])}）を作りました。</p>"
+                + demo_intro(False)
+                + '<p>実在の相手とは、<a href="/me">管理画面</a>か Muse から<b>おたがいの ID を登録</b>するとつながります。</p>',
+                res["user_id"],
+                token,
+                "下のメンバーキーで管理画面に入り、新しい接続コードを発行してください",
+                self_signup=True,
+                title="アカウントを作りました",
+                headline="✅ アカウントを作りました",
+            )
         if en:
             return finish_page(
                 f"<p>Created the account <b>{e(res['user_id'])}</b> (display name: {e(res['display_name'])}). "
@@ -1131,6 +1196,137 @@ Documentation: <a href="/en/connector">/en/connector</a></small></div></details>
             res["user_id"],
             token,
             "招待した人に新しい招待を頼んでください",
+        )
+
+    # ---- お試し相手: 公開デモ招待リンク（/connect/demo?c=…。invites の kind='demo'・期限なし・使用回数無制限） ----------
+    # 相手はデモメンバー固定（ほかの誰とも繋がらない）。新しく始める人は /connect/start（チェック既定オン）へ、
+    # すでにアカウントがある人はメンバーキーでデモとのペアだけを作る。GET では何も作らない（リンクプレビューで作られないように）
+    def demo_link_body(code: str, en: bool, error: str = "") -> str:
+        err = f'<p class="err" role="alert">{e(error)}</p>' if error else ""
+        hidden = f'<input type="hidden" name="c" value="{e(code)}">' + lang_hidden(en)
+        if en:
+            return f"""<h1>Try {e(NAME)} with the demo partner</h1>{lang_switch(demo_mod.LINK_PATH, True, "c=" + e(quote(code, safe="")) + "&amp;")}
+<p>The demo partner ({e(demo_mod.DISPLAY_NAME_EN)}) is a member whose agent is a script, not a person. Your AI can send it a greeting or
+ask it to schedule a dinner, and it replies automatically in about 30 seconds — with preferences of its own
+(no weekday mornings, likes Thursday evenings, prefers places near a station).</p>
+<div class="box"><ul>
+<li>This link connects you <b>only with the demo partner</b>. It never connects you with anyone else.</li>
+<li><b>Do not send personal information.</b> It accepts only general messages and availability; anything else is stopped by the server.
+Messages to it are deleted within {demo_mod.KEEP_DAYS} days, and you can send up to {demo_mod.DAILY_LIMIT} a day.</li>
+</ul></div>{err}
+<h2>New here</h2>
+<p><a href="/connect/start?lang=en&amp;demo=1"><b>Create an account connected with the demo partner →</b></a></p>
+<h2>Already have an account</h2>
+<form method="post" action="{demo_mod.LINK_PATH}">{hidden}
+<label>Your member key (or API key)<br><input type="password" name="api_key" autocomplete="off" required></label>
+<button type="submit">Connect with the demo partner</button></form>
+<p><small>If you are already connected with the demo partner, nothing new is created.</small></p>"""
+        return f"""<h1>お試し相手で {e(NAME_JA)} を試す</h1>{lang_switch(demo_mod.LINK_PATH, False, "c=" + e(quote(code, safe="")) + "&amp;")}
+<p>お試し相手（{e(demo_mod.DISPLAY_NAME)}）は、エージェントがスクリプトで動くメンバーです（人ではありません）。
+あなたの AI から挨拶したり、夕食の日程調整を頼んだりすると、30秒ほどで自動で返事が来ます。
+「平日の朝は苦手・木曜の夜が好き・駅近のお店がいい」という好みを持った代理人として振る舞います。</p>
+<div class="box"><ul>
+<li>このリンクでつながるのは<b>お試し相手だけ</b>です。ほかの誰ともつながりません。</li>
+<li><b>個人情報は送らないでください。</b>受け付けるのは一般的な話題と空き日程だけで、それ以外はサーバーが止めます。
+お試し相手宛てのメッセージは {demo_mod.KEEP_DAYS} 日以内に消え、送れるのは1日 {demo_mod.DAILY_LIMIT} 通までです。</li>
+</ul></div>{err}
+<h2>はじめての方</h2>
+<p><a href="/connect/start?demo=1"><b>お試し相手とつながった状態でアカウントを作る →</b></a></p>
+<h2>アカウントを持っている方</h2>
+<form method="post" action="{demo_mod.LINK_PATH}">{hidden}
+<label>メンバーキー（または API キー）<br><input type="password" name="api_key" autocomplete="off" required></label>
+<button type="submit">お試し相手とつなぐ</button></form>
+<p><small>すでにお試し相手とつながっている場合は、何も新しく作りません。</small></p>"""
+
+    def demo_unavailable(en: bool, status: int = 404) -> Response:
+        if status == 429:
+            if en:
+                return page("Please wait", f'<p class="err">{CONSENT_EN["throttled"]}</p>', 429, lang="en")
+            return page(
+                "しばらくお待ちください",
+                '<p class="err">失敗が続いたため、一時的に受け付けを止めています。10分ほど待ってから試してください。</p>',
+                429,
+            )
+        if en:
+            return page(
+                "Demo link not available",
+                '<h1>This demo link is not available</h1><p class="err">The link is not valid, or the demo partner is not available right now.</p>'
+                '<p><a href="/connect/start?lang=en">Start on your own →</a></p>',
+                status,
+                lang="en",
+            )
+        return page(
+            "お試しリンクは使えません",
+            '<h1>このお試しリンクは使えません</h1><p class="err">リンクが正しくないか、お試し相手をいまは使えません。</p>'
+            '<p><a href="/connect/start">招待なしで新しく始める →</a></p>',
+            status,
+        )
+
+    def check_demo_link(code: str, ip: str) -> dict | None:
+        if not code or len(code) > 100:
+            limiter.fail(ip)
+            return None
+        info, reason = store.peek_demo_link(invite_code_hash(code))
+        if info is None:
+            if reason == "invalid":
+                # 総当たりに数えるのは存在しないコードだけ。公開済みのコード（失効・デモ停止中）を開いた人を一時停止しない
+                # （同じ送信元のアカウント作成まで止まってしまうため）
+                limiter.fail(ip)
+            store.audit(None, "demo_link_failed", None, reason=reason, ip=ip)
+        return info
+
+    async def demo_get(request: Request) -> Response:
+        en = request_lang(request) == "en"
+        ip = request_ip(request)
+        if limiter.blocked(ip):
+            return demo_unavailable(en, 429)
+        code = (request.query_params.get("c") or "").strip()
+        if check_demo_link(code, ip) is None:
+            return demo_unavailable(en)
+        title = "Try with the demo partner" if en else "お試し相手で試す"
+        return page(title, demo_link_body(code, en), lang="en" if en else "ja")
+
+    async def demo_post(request: Request) -> Response:
+        if not same_origin(request):
+            return page("エラー", '<p class="err">不正なリクエスト元です。</p>', 403)
+        ip = request_ip(request)
+        form = await request.form()
+        en = request_lang(request, form) == "en"
+        if limiter.blocked(ip):
+            return demo_unavailable(en, 429)
+        code = str(form.get("c", "")).strip()
+        if check_demo_link(code, ip) is None:
+            return demo_unavailable(en)
+        title = "Try with the demo partner" if en else "お試し相手で試す"
+        user = store.authenticate(str(form.get("api_key", "")).strip())
+        if user is None:
+            limiter.fail(ip)
+            store.audit(None, "auth_failed", None, path=demo_mod.LINK_PATH, client=ip, had_token=True)
+            msg = "The key is not correct." if en else "キーが正しくありません。"
+            return page(title, demo_link_body(code, en, msg), 401, lang="en" if en else "ja")
+        res, _reason = store.pair_with_demo(user, "link")
+        if res is None:
+            msg = (
+                "This account cannot be connected with the demo partner."
+                if en
+                else "このアカウントはお試し相手とつなげられません。"
+            )
+            return page(title, demo_link_body(code, en, msg), 400, lang="en" if en else "ja")
+        if en:
+            done = "Connected with the demo partner" if res["created"] else "Already connected with the demo partner"
+            return page(
+                done,
+                f'<p class="ok">✅ {e(done)}</p><p>Your account <b>{e(user)}</b> is connected only with the demo partner '
+                f"<b>{e(res['demo'])}</b>. Ask your AI: “Say hello to the demo partner” or “Schedule a dinner with the demo partner "
+                "next week”. Do not send personal information.</p>",
+                lang="en",
+            )
+        done = "お試し相手とつながりました" if res["created"] else "すでにお試し相手とつながっています"
+        return page(
+            done,
+            f'<p class="ok">✅ {e(done)}</p><p>あなたのアカウント <b>{e(user)}</b> は、お試し相手 <b>{e(res["demo"])}</b> とだけつながりました。'
+            "あなたの AI に「お試し相手に挨拶して」「お試し相手と来週の夕食の日程を調整して」と頼んでみてください。"
+            "個人情報は送らないでください。</p>",
         )
 
     # ---- /（v25: 公式ページ。秘密を含まない静的なページ）
@@ -1701,6 +1897,8 @@ If you allow it, you will return to <code>{back}</code> when the connection is d
         Route("/connect/exchange", exchange_post, methods=["POST"]),
         Route("/connect/start", start_get, methods=["GET"]),
         Route("/connect/start", start_post, methods=["POST"]),
+        Route(demo_mod.LINK_PATH, demo_get, methods=["GET"]),  # お試し相手: 公開デモ招待リンク
+        Route(demo_mod.LINK_PATH, demo_post, methods=["POST"]),
         *build_member_routes(store, public_url, limiter, policies, finish_page),
         Route("/", landing, methods=["GET"]),
         Route("/en", landing_en, methods=["GET"]),

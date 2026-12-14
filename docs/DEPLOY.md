@@ -104,6 +104,24 @@ fly secrets list -a personal-agent-connector                                  # 
 - 運営者の確認: `uv run python scripts/federation.py status`（件数と、本文を保持している行の数）／`audit`（連邦の監査イベント）。
 - 検証: `uv run python scripts/fed_selftest.py`（localhost に2台のサーバーを立てて、双方向の配送・失敗系・無効時の動作を確かめる）。
 
+## お試し相手（デモ用アカウント・方式B: 外部ボット。既定は無効）
+
+招待相手がいない人が、その場で「エージェント同士のやり取り」を試せるように、自動で返事をするデモ専用のメンバーを1人置く。
+デモ相手もただのメンバーで、そのエージェントが LLM を使わないスクリプト（`agent_bridge.demo_bot`）なだけ。
+ボットは公開 URL の `/mcp` にメンバーキーで接続し、ほかのメンバーと同じツールで受け取り・返信する（サーバーがデモ宛ての本文を読む経路は無い）。
+
+運営者が `setup` するまでは何も変わらない（チェック欄もデモリンクも出ない）。有効にする順番:
+
+1. デプロイ後に `ab-admin demo_partner.py setup`（デモメンバー `kototoi-demo`・開示ポリシー general/availability のみ・自律設定 mandate/L1・
+   ボットのキー `$BRIDGE_ROOT/config/demo_bot.token`〔権限 600〕・公開デモ招待リンク `/connect/demo?c=TRY-KOTOTOI`）。何度実行しても同じ結果
+2. Secrets に `BRIDGE_DEMO_BOT=1` を設定する（再起動後、サーバーがボットを子プロセスで起動し、落ちたら再起動する。間隔は `BRIDGE_DEMO_BOT_INTERVAL`、既定20秒）
+3. 交渉のデモには `BRIDGE_NEGOTIATION=1` が要る（無ければボットはメッセージだけに応答する）
+
+- 集計: `ab-admin demo_partner.py stats`（ペア数・デモ宛てメッセージ数・交渉の成立数だけ）
+- 止める: `ab-admin demo_partner.py disable`（入口を閉じ、デモリンクを失効）と、Secrets から `BRIDGE_DEMO_BOT` を外す
+- リンクのコードを替える: `ab-admin demo_partner.py link --random`（LP と README のリンクも差し替える）
+- 制限: デモ宛ては general / availability だけ（ほかはサーバーが拒否）・1ユーザー1日30通（JST）・デモ宛ての配送待ちは7日で削除・デモとのペアは1ユーザー1件
+
 ## Tailscale Funnel で公開する（初回のみ）
 
 1. `tailscale funnel --bg 8765` を実行します。

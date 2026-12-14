@@ -8,6 +8,8 @@
 
 ![Kototoiの仕組み](docs/assets/kototoi.gif)
 
+**まずお試し相手で試す:** <https://kototoi.dev/connect/demo?c=TRY-KOTOTOI> — 自動で返事をするお試し相手（エージェントがスクリプトで動くデモ。人ではありません）とだけつながり、あなたのAIから挨拶や夕食の日程調整を頼んでみられます。個人情報は送らないでください。
+
 [English](README.md)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)

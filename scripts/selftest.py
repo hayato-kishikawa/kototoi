@@ -10469,7 +10469,668 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         and canary not in json.dumps(reset_ev, ensure_ascii=False)
         and not leftovers,
     )
+    run_demo(tmp, rec, transcript, secrets_seen)  # お試し相手（デモ用アカウント・方式B）
     return report
+
+
+# ================================================================================ お試し相手（デモ用アカウント・方式B）
+def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]) -> None:
+    """お試し相手の受け入れ条件（TASK-demo-partner）を、専用のサーバーとボット（--once で決定的に動かす）で検証する。
+    最後にボットをサーバーの子プロセスとして動かし（BRIDGE_DEMO_BOT=1）、落としても再起動で戻ることを確かめる。"""
+    import signal
+    from datetime import date as _date
+    from datetime import timedelta as _td
+
+    from agent_bridge import demo as D
+    from agent_bridge.onboarding import invite_code_hash
+
+    rec.section = "demo"
+    work = tmp / "demo"
+    work.mkdir()
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    url = f"{base}/mcp"
+    db_path, log_path, pol = work / "demo.db", work / "server.log", work / "policies.json"
+    tokf, statef, botlog = work / "demo_bot.token", work / "demo_bot_state.json", work / "bot.log"
+    write_default(pol)
+    jst = D.JST
+    today = datetime.now(jst).date()
+    canary = f"DEMO-CANARY-{os.urandom(6).hex()}-お試しの秘密メモ"
+
+    def db_rows(sql, args=()):
+        con = sqlite3.connect(db_path)
+        rows = con.execute(sql, args).fetchall()
+        con.close()
+        return rows
+
+    async def _tool(k, name, args):
+        async with mcp_client(url, k) as c:
+            return await c.call_tool(name, args)
+
+    def T(k, name, args=None):
+        return asyncio.run(_tool(k, name, args or {}))
+
+    def P(k, name, args=None):
+        return payload(T(k, name, args))
+
+    def send(k, to, mtype, pl, in_reply_to=None, category=None):
+        a = {"to": to, "type": mtype, "payload": pl}
+        if in_reply_to is not None:
+            a["in_reply_to"] = in_reply_to
+        if category is not None:
+            a["category"] = category
+        d_ = P(k, "create_draft", a)
+        return P(k, "send_draft", {"draft_id": d_["draft_id"], "confirm_code": d_["confirm_code"]})
+
+    def inbox(k):
+        return P(k, "read_inbox")["messages"]
+
+    def bot_once() -> dict:
+        r = subprocess.run(
+            [sys.executable, "-m", "agent_bridge.demo_bot", "--once", "--url", url, "--token-file", str(tokf)]
+            + ["--state", str(statef)],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+        )
+        with open(botlog, "a", encoding="utf-8") as f:
+            f.write(r.stderr)
+        assert r.returncode == 0, r.stderr[-2000:]
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def demo_script(*args) -> tuple[int, str]:
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "demo_partner.py"), "--db", str(db_path), *args],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            env={**os.environ, "BRIDGE_PUBLIC_URL": base},
+        )
+        return r.returncode, r.stdout + r.stderr
+
+    def signup(uid, demo: bool | None, xff):
+        extra = {} if demo is None else ({"demo": "1"} if demo else {})
+        r = CF.self_signup(base, uid, f"{uid} さん", forwarded_for=xff, extra=extra)
+        assert r["status"] == 200 and r["key"], r["body"][-1500:]
+        secrets_seen.extend([r["key"], r["connect_code"] or ""])
+        return r
+
+    def peers(uid):
+        rows = db_rows("SELECT user_a, user_b FROM connections WHERE user_a=?1 OR user_b=?1", (uid,))
+        return {a if b == uid else b for a, b in rows}
+
+    def nxt(wd: int, min_days: int = 2) -> _date:
+        d_ = today + _td(days=min_days)
+        while d_.weekday() != wd:
+            d_ += _td(days=1)
+        return d_
+
+    def sl(day: _date, h: int, dur: int = 120):
+        s_ = datetime(day.year, day.month, day.day, h, 0, tzinfo=jst)
+        return {"start": s_.isoformat(), "end": (s_ + _td(minutes=dur)).isoformat()}
+
+    srv = ServerProcess(port, db_path, log_path, ["--policies", str(pol), "--public-url", base])
+    with srv:
+        # ---- 設定前は何も変わらない（push → 自動デプロイでも、運営者が setup するまで入口は閉じている） ----
+        g0 = httpx.get(f"{base}/connect/start")
+        l0 = httpx.get(f"{base}{D.LINK_PATH}", params={"c": D.PUBLIC_LINK_CODE})
+        rec.check(
+            "[demo] お試し相手を設定する前は、/connect/start にチェック欄が無く、公開デモ招待リンクは『使えません』（404）",
+            g0.status_code == 200
+            and 'name="demo"' not in g0.text
+            and l0.status_code == 404
+            and "使えません" in l0.text,
+        )
+        rc, out = demo_script("setup", "--token-file", str(tokf))
+        rc2, out2 = demo_script("setup", "--token-file", str(tokf))  # 2回目（冪等。キーは使い回す）
+        demo = D.DEFAULT_ID
+        bot_key = tokf.read_text().strip()
+        secrets_seen.append(bot_key)
+        pol_rows = dict(db_rows("SELECT category, rule FROM member_policies WHERE owner=? AND recipient='*'", (demo,)))
+        auto = db_rows("SELECT autonomy, disclosure FROM autonomy_policies WHERE owner=? AND recipient='*'", (demo,))
+        rec.check(
+            "[demo] demo_partner.py setup: デモメンバー（表示名『ことといデモ（自動応答）』）・開示ポリシー（general/availability のみ、ほかは deny）・"
+            "自律設定（mandate・L1）・ボットのキー（権限600のファイル）・公開デモ招待リンクを作る。2回目は同じ結果（キーは使い回し）",
+            rc == 0
+            and rc2 == 0
+            and "使い回し" in out2
+            and db_rows("SELECT display_name FROM users WHERE name=?", (demo,)) == [(D.DISPLAY_NAME,)]
+            and db_rows("SELECT value FROM meta WHERE key='demo_member'") == [(demo,)]
+            and pol_rows == D.POLICY
+            and auto == [("mandate", "L1")]
+            and (tokf.stat().st_mode & 0o777) == 0o600
+            and bot_key.startswith("abr_")
+            and db_rows("SELECT COUNT(*) FROM invites WHERE kind='demo' AND revoked_at IS NULL")[0][0] == 1
+            and f"{base}{D.LINK_PATH}?c={D.PUBLIC_LINK_CODE}" in out,
+            out[-600:],
+        )
+
+        # ---- 導線: LP の「始め方」と README（日英）の冒頭 GIF の下 ----
+        lp_ja, lp_en = httpx.get(f"{base}/?lang=ja").text, httpx.get(f"{base}/en").text
+        rd_en, rd_ja = (
+            (ROOT / "README.md").read_text(encoding="utf-8"),
+            (ROOT / "README.ja.md").read_text(encoding="utf-8"),
+        )
+        link_ja = f"https://kototoi.dev{D.LINK_PATH}?c={D.PUBLIC_LINK_CODE}"
+        rec.check(
+            "[demo] 導線: LP の『始め方』に『まずお試し相手で試す』CTA（日英。公開デモ招待リンクへ）。README（日英）の冒頭 GIF のすぐ下に公開デモ招待リンク",
+            f'href="{D.LINK_PATH}?c={D.PUBLIC_LINK_CODE}">まずお試し相手で試す →</a>' in lp_ja
+            and f'href="{D.LINK_PATH}?c={D.PUBLIC_LINK_CODE}&amp;lang=en">Try the demo partner first →</a>' in lp_en
+            and "個人情報は送らないでください" in lp_ja
+            and rd_ja.index(link_ja) > rd_ja.index("kototoi.gif") > 0
+            and rd_ja.index(link_ja) < rd_ja.index("## ")
+            and rd_en.index(link_ja + "&lang=en") > rd_en.index("kototoi-en.gif") > 0
+            and rd_en.index(link_ja + "&lang=en") < rd_en.index("## "),
+        )
+
+        # ---- 入口1: サインアップのチェック（既定オン） ----
+        g1 = httpx.get(f"{base}/connect/start")
+        g1e = httpx.get(f"{base}/connect/start", params={"lang": "en"})
+        su_a = signup("demo-alice", True, "203.0.113.31")
+        su_n = signup("demo-nopair", None, "203.0.113.32")  # チェックを外して送った（フォームに demo が無い）
+        ka, kn = su_a["key"], su_n["key"]
+        rec.check(
+            "[demo] 入口1: /connect/start に『お試し相手とつなぐ』チェック（既定オン）と『個人情報は送らないでください』の案内（日英）。"
+            "チェックしたまま作ると、作成直後にお試し相手とだけペアが成立し、完了画面で AI への頼み方を案内する。外すと誰ともつながらない",
+            re.search(r'<input type="checkbox" name="demo" value="1" checked>', g1.text)
+            and "お試し相手とつなぐ" in g1.text
+            and "個人情報は送らないでください" in g1.text
+            and 'name="demo" value="1" checked' in g1e.text
+            and "Do not send personal information" in g1e.text
+            and peers("demo-alice") == {demo}
+            and "お試し相手（kototoi-demo・自動応答のデモ）とつながっています" in su_a["body"]
+            and "お試し相手に挨拶して" in su_a["body"]
+            and peers("demo-nopair") == set()
+            and "まだ誰ともつながっていません" in su_n["body"],
+            f"alice={peers('demo-alice')} nopair={peers('demo-nopair')}",
+        )
+        mem = P(ka, "list_members")["members"]
+        rec.check(
+            "[demo] 自分の AI の list_members に、お試し相手が『自動応答のデモ』の注記つきで出る（受け付けるカテゴリ・1日の上限・保持日数）",
+            [m_["user_id"] for m_ in mem] == [demo]
+            and mem[0]["display_name"] == D.DISPLAY_NAME
+            and mem[0]["demo_partner"]["automatic_replies"] is True
+            and mem[0]["demo_partner"]["accepts_categories"] == ["general", "availability"]
+            and mem[0]["demo_partner"]["daily_limit"] == 30,
+        )
+
+        # ---- 受け入れ1: 挨拶 → 返信（日英） ----
+        s1 = send(ka, demo, "info_share", {"category": "general", "text": "こんにちは！はじめまして。" + canary})
+        q1 = db_rows("SELECT expires_on FROM msg_queue WHERE id=?", (s1["id"],))
+        r1 = db_rows("SELECT expires_on FROM delivery_receipts WHERE id=?", (s1["id"],))
+        st1 = bot_once()
+        got1 = inbox(ka)
+        txt1 = " ".join((m_["payload"] or {}).get("text", "") for m_ in got1)
+        rec.check(
+            "[demo][受け入れ1] 新規サインアップ直後に、自分の AI からお試し相手へ挨拶を送ると、ボットが1回の巡回で返信する"
+            "（自動応答であること・できること・好み・個人情報を送らない旨）。デモ宛ての本文はボットが取得した時点でサーバーから消える",
+            st1["messages"] == 1
+            and st1["replies"] == 1
+            and len(got1) == 1
+            and got1[0]["from"] == demo
+            and got1[0]["type"] == "info_share"
+            and "自動応答" in txt1
+            and "人ではなく" in txt1
+            and "木曜の夜が好き" in txt1
+            and "個人情報は送らないでください" in txt1
+            and canary not in txt1
+            and db_rows("SELECT COUNT(*) FROM msg_queue WHERE recipient=?", (demo,))[0][0] == 0,
+            txt1[:200],
+        )
+        rec.check(
+            "[demo][受け入れ6] デモ宛てメッセージの保持は7日（配送キューと送信側ステータスの期限＝送信日＋7日。通常の30日より短い）",
+            q1 == [(D.queue_expires_on(),)] and r1 == [(D.queue_expires_on(),)],
+            f"queue={q1} receipt={r1}",
+        )
+        # 英語で話しかけると英語で返る
+        su_e = signup("demo-emma", True, "203.0.113.33")
+        ke = su_e["key"]
+        send(ke, demo, "info_share", {"category": "general", "text": "Hello there, nice to meet you!"})
+        bot_once()
+        txt_e = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ke))
+        rec.check(
+            "[demo] 言語は受信文から判定する（英語の挨拶には英語で返す。日本語を含まない）",
+            "demo partner (automatic replies)" in txt_e and not re.search(r"[぀-ヿ㐀-鿿]", txt_e),
+            txt_e[:160],
+        )
+
+        # ---- schedule_proposal: 候補の一部に「難しい」と理由、対案 ----
+        tue, wed, thu, sat, mon = nxt(1), nxt(2), nxt(3), nxt(5), nxt(0)
+        sp = send(ka, demo, "schedule_proposal", {"candidates": [sl(tue, 9), sl(thu, 19), sl(wed, 14)]})
+        bot_once()
+        got2 = inbox(ka)
+        ar = [m_ for m_ in got2 if m_["type"] == "availability_reply"]
+        ex2 = " ".join((m_["payload"] or {}).get("text", "") for m_ in got2 if m_["type"] == "info_share")
+        rec.check(
+            "[demo] schedule_proposal には、候補ごとの空き／埋まり（availability_reply・in_reply_to 付き）と、理由つきの説明を返す"
+            "（平日の朝×・平日の昼間×・木曜の夜○＝いちばんうれしい・駅近）",
+            len(ar) == 1
+            and ar[0]["in_reply_to"] == sp["id"]
+            and [a_["status"] for a_ in ar[0]["payload"]["answers"]] == ["busy", "free", "busy"]
+            and "平日の朝は持ち主が仕事前で難しい" in ex2
+            and "平日の昼間は持ち主が仕事中" in ex2
+            and "木曜の夜は持ち主のお気に入り" in ex2
+            and "いちばんうれしいのは候補1" in ex2
+            and "駅近" in ex2,
+            ex2[:300],
+        )
+        send(ka, demo, "schedule_proposal", {"candidates": [sl(mon, 9), sl(tue, 13)]})
+        bot_once()
+        got3 = inbox(ka)
+        cp = [m_ for m_ in got3 if m_["type"] == "schedule_proposal"]
+        ex3 = " ".join((m_["payload"] or {}).get("text", "") for m_ in got3 if m_["type"] == "info_share")
+        cthu = [
+            datetime.fromisoformat(c_["start"]).astimezone(jst) for c_ in (cp[0]["payload"]["candidates"] if cp else [])
+        ]
+        rec.check(
+            "[demo] 候補がすべて合わないときは『その日は難しい』と理由を添え、木曜の夜（19:00開始）の対案を schedule_proposal で出す",
+            len(cp) == 1
+            and len(cthu) == 2
+            and all(t_.weekday() == 3 and t_.hour == 19 for t_ in cthu)
+            and "その日は難しいので、代わりに木曜の夜はいかがでしょう" in ex3,
+            ex3[:200],
+        )
+        send(
+            ka,
+            demo,
+            "availability_reply",
+            {"answers": [{"candidate_index": 0, "status": "free"}, {"candidate_index": 1, "status": "busy"}]},
+            in_reply_to=cp[0]["id"],
+        )
+        bot_once()
+        ex4 = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ka))
+        send(
+            ka,
+            demo,
+            "decision_request",
+            {
+                "category": "general",
+                "question": "お店はどちらがいい？",
+                "options": ["郊外のカフェ", "駅前のイタリアン"],
+            },
+        )
+        bot_once()
+        got5 = inbox(ka)
+        dr = [m_ for m_ in got5 if m_["type"] == "decision_reply"]
+        rec.check(
+            "[demo] 対案への空き回答には仮押さえの返事、decision_request には好み（駅近）に沿った選択肢を decision_reply で返す",
+            "仮押さえ" in ex4
+            and len(dr) == 1
+            and dr[0]["payload"]["choice_index"] == 1
+            and dr[0]["category"] == "general",
+            ex4[:120],
+        )
+
+        # ---- 受け入れ4: deny カテゴリはサーバーが弾き、デモに届かない ----
+        P(ka, "set_policy", {"category": "address", "rule": "approve"})  # 自分の側では許可していても
+        P(ka, "set_policy", {"category": "money", "rule": "approve"})
+        before_q = db_rows("SELECT COUNT(*) FROM msg_queue WHERE recipient=?", (demo,))[0][0]
+        den_addr = T(
+            ka,
+            "create_draft",
+            {"to": demo, "type": "info_share", "payload": {"category": "address", "text": "東京都の住所です"}},
+        )
+        den_trv = T(
+            ka,
+            "create_draft",
+            {"to": demo, "type": "info_share", "payload": {"category": "travel", "text": "来週は出張です"}},
+        )
+        den_dec = T(
+            ka,
+            "create_draft",
+            {
+                "to": demo,
+                "type": "decision_request",
+                "payload": {"category": "money", "question": "割り勘？", "options": ["はい", "いいえ"]},
+            },
+        )
+        ev_rej = db_rows("SELECT detail FROM audit_log WHERE event='send_rejected_demo_category'")
+        rec.check(
+            "[demo][受け入れ4] address / travel / money など general・availability 以外は、送り手の開示ポリシーで許可していても"
+            "サーバーが下書きの時点で拒否し（理由を返す）、お試し相手には届かない（配送キュー・下書きに残らない。監査はカテゴリと理由だけ）",
+            all(
+                r_.is_error
+                and "お試し相手（自動応答のデモ）は general / availability だけを受け付けます" in err_text(r_)
+                for r_ in (den_addr, den_trv, den_dec)
+            )
+            and db_rows("SELECT COUNT(*) FROM msg_queue WHERE recipient=?", (demo,))[0][0] == before_q
+            and db_rows("SELECT COUNT(*) FROM outbox_drafts WHERE recipient=?", (demo,))[0][0] == 0
+            and len(ev_rej) == 3
+            and all(set(json.loads(x[0])) == {"category", "reason"} for x in ev_rej),
+            err_text(den_addr)[:200],
+        )
+
+        # ---- 受け入れ3: 交渉（2〜4往復で仮合意 → 結論が持ち主に届く） ----
+        TERMS = {
+            "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+            "hours": {"from": "07:00", "to": "22:00", "tz": "Asia/Tokyo"},
+            "duration_min": {"min": 60, "max": 180},
+            "modes": ["in_person"],
+            "max_rounds": 6,
+            "lead_time_hours": 0,
+        }
+        WIN = {
+            "from_date": (today + _td(days=1)).isoformat(),
+            "to_date": (today + _td(days=14)).isoformat(),
+            "tz": "Asia/Tokyo",
+        }
+        P(ka, "set_autonomy_policy", {"recipient": demo, "autonomy": "mandate", "disclosure": "L2"})
+
+        def start_neg(cands):
+            m_ = P(ka, "create_mandate", {"to": demo, "terms": TERMS})
+            P(ka, "confirm_mandate", {"mandate_id": m_["mandate_id"], "confirm_code": m_["confirm_code"]})
+            o_ = {
+                "purpose": "private_meetup",
+                "duration_min": 120,
+                "mode": "in_person",
+                "window": WIN,
+                "candidates": cands,
+            }
+            return P(ka, "negotiate_start", {"mandate_id": m_["mandate_id"], "payload": o_})
+
+        # (a) 木曜の夜が無い → 空き／埋まり＋理由 → こちらが空きを受諾 → 仮合意（2往復）
+        na = start_neg([sl(tue, 9), sl(wed, 19), sl(sat, 13)])
+        bot_once()
+        sa1 = P(ka, "negotiation_status", {"negotiation_id": na["negotiation_id"]})
+        why_a = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ka))
+        acc = P(ka, "negotiate_accept", {"negotiation_id": na["negotiation_id"], "round": 1, "index": 1})
+        bot_once()
+        sa2 = P(ka, "negotiation_status", {"negotiation_id": na["negotiation_id"]})
+        conf_a = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ka))
+        fin_a = P(
+            ka, "negotiate_confirm", {"negotiation_id": na["negotiation_id"], "confirm_code": acc["confirm_code"]}
+        )
+        # (b) 木曜の夜がある → その場で受諾（1往復）
+        nb = start_neg([sl(mon, 10), sl(thu, 19)])
+        bot_once()
+        sb = P(ka, "negotiation_status", {"negotiation_id": nb["negotiation_id"]})
+        fin_b = P(
+            ka,
+            "negotiate_confirm",
+            {"negotiation_id": nb["negotiation_id"], "confirm_code": sb.get("confirm_code", "")},
+        )
+        # (c) 全部合わない → 理由と木曜の夜の対案 → こちらが木曜の夜を対案 → 受諾（3往復）
+        nc = start_neg([sl(mon, 9), sl(tue, 13)])
+        bot_once()
+        sc1 = P(ka, "negotiation_status", {"negotiation_id": nc["negotiation_id"]})
+        why_c = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ka))
+        P(
+            ka,
+            "negotiate_respond",
+            {
+                "negotiation_id": nc["negotiation_id"],
+                "payload": {"round": 2, "answers": [], "counter_candidates": [sl(thu, 20)]},
+            },
+        )
+        bot_once()
+        sc2 = P(ka, "negotiation_status", {"negotiation_id": nc["negotiation_id"]})
+        fin_c = P(
+            ka,
+            "negotiate_confirm",
+            {"negotiation_id": nc["negotiation_id"], "confirm_code": sc2.get("confirm_code", "")},
+        )
+        bot_once()  # 成立の知らせ
+        done_txt = " ".join((m_["payload"] or {}).get("text", "") for m_ in inbox(ka))
+        rec.check(
+            "[demo][受け入れ3] 交渉(a): お試し相手は粒度 L1 で空き／埋まりだけを返し（平日の朝は埋まり）、理由と好みは通常のメッセージで伝える。"
+            "こちらが空きを受諾すると仮合意になり、お試し相手は自分の側を自動で確定、こちらの確定で成立（2往復）",
+            [a_["status"] for a_ in sa1["counterparty_last_move"]["answers"]] == ["busy", "free", "free"]
+            and not sa1["counterparty_last_move"].get("counter_candidates")
+            and "平日の朝は持ち主が仕事前で難しい" in why_a
+            and "空き／埋まりだけ" in why_a
+            and sa2["state"] == "tentative"
+            and sa2["counterparty_confirmed"] is True
+            and "こちらの持ち主側は確定しました" in conf_a
+            and fin_a["state"] == "agreed"
+            and fin_a["budget"]["round"] == 2,
+            f"a={sa2['state']}/{fin_a['state']} round={fin_a['budget']['round']}",
+        )
+        rec.check(
+            "[demo][受け入れ3] 交渉(b): 候補に木曜の夜があれば、その場で受諾して仮合意（1往復）。交渉(c): 全部合わなければ理由と木曜の夜の対案を伝え、"
+            "こちらの木曜の夜の対案を受諾（3往復）。いずれも 4 往復以内で仮合意し、成立すると結論（成立の知らせ）が持ち主側に届く",
+            sb["state"] == "tentative"
+            and sb["slot"]["start"] == sl(thu, 19)["start"]
+            and fin_b["state"] == "agreed"
+            and fin_b["budget"]["round"] == 1
+            and [a_["status"] for a_ in sc1["counterparty_last_move"]["answers"]] == ["busy", "busy"]
+            and "木曜の夜はいかがでしょう" in why_c
+            and sc2["state"] == "tentative"
+            and fin_c["state"] == "agreed"
+            and fin_c["budget"]["round"] == 3
+            and max(fin_a["budget"]["round"], fin_b["budget"]["round"], fin_c["budget"]["round"]) <= 4
+            and (why_c + done_txt).count("日程調整が成立しました") == 3,
+            f"b={fin_b['state']} c={fin_c['state']} 成立の知らせ={(why_c + done_txt).count('日程調整が成立しました')}",
+        )
+
+        # ---- 入口2: 公開デモ招待リンク（既存ユーザー・デモ以外とは繋がらない） ----
+        lg = httpx.get(f"{base}{D.LINK_PATH}", params={"c": D.PUBLIC_LINK_CODE})
+        lge = httpx.get(f"{base}{D.LINK_PATH}", params={"c": "try kototoi", "lang": "en"})  # 表記ゆれも受け付ける
+        hd = {"Origin": base}
+        lp_bad = httpx.post(
+            f"{base}{D.LINK_PATH}",
+            data={"c": D.PUBLIC_LINK_CODE, "api_key": "abr_wrong"},
+            headers={**hd, "X-Forwarded-For": "203.0.113.41"},
+        )
+        lp1 = httpx.post(
+            f"{base}{D.LINK_PATH}",
+            data={"c": D.PUBLIC_LINK_CODE, "api_key": kn},
+            headers={**hd, "X-Forwarded-For": "203.0.113.42"},
+        )
+        lp2 = httpx.post(
+            f"{base}{D.LINK_PATH}",
+            data={"c": D.PUBLIC_LINK_CODE, "api_key": kn},
+            headers={**hd, "X-Forwarded-For": "203.0.113.42"},
+        )
+        inv = P(ka, "create_invite", {"label": "ふつうの招待"})
+        secrets_seen.append(inv.get("invite_code") or "")
+        lp_other = httpx.get(
+            f"{base}{D.LINK_PATH}", params={"c": inv["invite_code"]}, headers={"X-Forwarded-For": "203.0.113.43"}
+        )
+        rec.check(
+            "[demo][受け入れ2] 公開デモ招待リンク（kind=demo・期限なし・何回でも）: 案内ページ（自動応答・お試し相手だけとつながる・個人情報を送らない・7日・1日30通）。"
+            "既存ユーザーはメンバーキーでお試し相手とだけペアになれる（2回目は既存のペアを返す）。キー違いは 401、ふつうの招待コードはデモリンクとして使えない",
+            lg.status_code == 200
+            and "お試し相手だけ" in lg.text
+            and "個人情報は送らないでください" in lg.text
+            and 'href="/connect/start?demo=1"' in lg.text
+            and lge.status_code == 200
+            and "only with the demo partner" in lge.text
+            and lp_bad.status_code == 401
+            and lp1.status_code == 200
+            and "お試し相手とつながりました" in lp1.text
+            and lp2.status_code == 200
+            and "すでにお試し相手とつながっています" in lp2.text
+            and peers("demo-nopair") == {demo}
+            and lp_other.status_code == 404,
+            f"{lg.status_code}/{lp_bad.status_code}/{lp1.status_code}/{lp2.status_code}/{lp_other.status_code}",
+        )
+        dpairs = sorted(
+            r_[0] for r_ in db_rows("SELECT created_by FROM connections WHERE user_a=?1 OR user_b=?1", (demo,))
+        )
+        rec.check(
+            "[demo] デモとのペアは1ユーザー1件（作り直しは既存を返す）。作られた接続はお試し相手とのペアだけ（チェックとデモリンクの経路）で、"
+            "ほかのメンバー同士の接続は1件も無い",
+            dpairs == ["demo:link", "demo:signup", "demo:signup"]
+            and db_rows("SELECT COUNT(*) FROM connections WHERE NOT (user_a=?1 OR user_b=?1)", (demo,))[0][0] == 0,
+            str(dpairs),
+        )
+
+        # ---- 受け入れ5: レート制限（1日30通） ----
+        su_r = signup("demo-rate", True, "203.0.113.34")
+        kr = su_r["key"]
+        for i_ in range(29):
+            send(kr, demo, "info_share", {"category": "general", "text": f"テスト {i_}"})
+        d1 = P(
+            kr, "create_draft", {"to": demo, "type": "info_share", "payload": {"category": "general", "text": "30通目"}}
+        )
+        d2 = P(
+            kr, "create_draft", {"to": demo, "type": "info_share", "payload": {"category": "general", "text": "31通目"}}
+        )
+        ok30 = T(kr, "send_draft", {"draft_id": d1["draft_id"], "confirm_code": d1["confirm_code"]})
+        ng31 = T(kr, "send_draft", {"draft_id": d2["draft_id"], "confirm_code": d2["confirm_code"]})
+        ng32 = T(
+            kr, "create_draft", {"to": demo, "type": "info_share", "payload": {"category": "general", "text": "32通目"}}
+        )
+        other_ok = not T(
+            ka, "create_draft", {"to": demo, "type": "info_share", "payload": {"category": "general", "text": "別の人"}}
+        ).is_error
+        rec.check(
+            "[demo][受け入れ5] 1ユーザーあたりデモ宛ては1日30通まで。30通目までは送れ、31通目は送信の時点で止まり（下書き済みでも）、"
+            "以後は下書きの時点で止まる。止めた理由（1日30通・日本時間の0時に戻る）を返す。ほかの人の送信は止まらない",
+            not ok30.is_error
+            and ng31.is_error
+            and "1日 30 通まで" in err_text(ng31)
+            and ng32.is_error
+            and "1日 30 通まで" in err_text(ng32)
+            and "日本時間の0時" in err_text(ng32)
+            and db_rows("SELECT COUNT(*) FROM msg_queue WHERE sender='demo-rate' AND recipient=?", (demo,))[0][0] == 30
+            and db_rows("SELECT sent FROM demo_usage WHERE user='demo-rate'") == [(30,)]
+            and other_ok,
+            err_text(ng31)[:160],
+        )
+        st_bulk = bot_once()  # 溜まった30通をまとめて処理（1回に50件まで）
+        rec.check(
+            "[demo] ボットは溜まったメッセージを1件ずつ処理して返す（初回は挨拶、2通目以降は短い案内）",
+            st_bulk["messages"] == 30 and st_bulk["replies"] == 30 and st_bulk["errors"] == 0,
+            str(st_bulk),
+        )
+
+        # ---- 集計（件数だけ） ----
+        rcs, outs = demo_script("stats", "--json")
+        stj = json.loads(outs) if rcs == 0 else {}
+        cols = {r_[1] for r_ in db_rows("PRAGMA table_info(demo_stats)")}
+        rec.check(
+            "[demo] 集計はペア数・デモ宛てメッセージ数・交渉の成立数だけ（日別の件数。本文・メンバーの ID を持たない表）",
+            stj.get("current_pairs") == 4
+            and stj["totals"]["pairs_created"] == 4
+            and stj["totals"]["negotiations_agreed"] == 3
+            and stj["totals"]["messages_to_demo"] == db_rows("SELECT COALESCE(SUM(sent),0) FROM demo_usage")[0][0]
+            and cols == {"day", "metric", "count"}
+            and canary not in outs,
+            json.dumps(stj.get("totals"), ensure_ascii=False),
+        )
+        summary = json.dumps({"stats": stj.get("totals"), "bot_once": st_bulk}, ensure_ascii=False, indent=2)
+        transcript.append(f"### お試し相手の検証の集計\n```json\n{summary}\n```")
+    srv.stop()
+
+    # ---- 受け入れ6: 削除ジョブ（日付を進めて purge_expired を動かす） ----
+    pdb = Store(work / "purge.db")
+    pdb.create_self_member("p-alice", "A", "h1" * 32, None)
+    pdb.create_self_member("p-bob", "B", "h2" * 32, None)
+    pdb.create_self_member("p-demo", "D", "h3" * 32, None)
+    pdb.meta_set(D.META_KEY, "p-demo")
+
+    def qsend(owner, to):
+        d_ = pdb.create_draft(owner, to, "info_share", "general", None, "pac1.dummy", lambda _i: "code", 3600)
+        return pdb.send_draft(owner, d_["draft_id"], "code", 5, lambda a_, b_: a_ == b_)[0]["id"]
+
+    to_demo, to_bob = qsend("p-alice", "p-demo"), qsend("p-alice", "p-bob")
+    base_day = datetime.now(UTC).date()
+    pdb.purge_expired(today=(base_day + _td(days=7)).isoformat())
+    left7 = {r_["id"] for r_ in pdb._conn.execute("SELECT id FROM msg_queue")}
+    pdb.purge_expired(today=(base_day + _td(days=8)).isoformat())
+    left8 = {r_["id"] for r_ in pdb._conn.execute("SELECT id FROM msg_queue")}
+    rec.check(
+        "[demo][受け入れ6] 削除ジョブ: デモ宛てのメッセージは送信から7日を過ぎると purge_expired で消える（7日目までは残る）。"
+        "ほかの相手宛ては従来どおり（8日目でも残る）。送信側ステータスも同じ期限で消える",
+        left7 == {to_demo, to_bob}
+        and left8 == {to_bob}
+        and {r_["id"] for r_ in pdb._conn.execute("SELECT id FROM delivery_receipts")} == {to_bob},
+        f"7日目={sorted(left7)} 8日目={sorted(left8)}",
+    )
+
+    # ---- 落ちても再起動で戻る（BRIDGE_DEMO_BOT=1・サーバーの子プロセス） ----
+    port2 = free_port()
+    base2 = f"http://127.0.0.1:{port2}"
+    url = f"{base2}/mcp"  # 以後の T() はこのサーバーへ
+    env_keys = {
+        "BRIDGE_DEMO_BOT": "1",
+        "BRIDGE_DEMO_BOT_TOKEN_FILE": str(tokf),
+        "BRIDGE_DEMO_BOT_STATE": str(statef),
+        "BRIDGE_DEMO_BOT_INTERVAL": "1",
+    }
+    old_env = {k_: os.environ.get(k_) for k_ in env_keys}
+    os.environ.update(env_keys)
+    srv2 = ServerProcess(port2, db_path, work / "server2.log", ["--policies", str(pol), "--public-url", base2])
+    try:
+        with srv2:
+
+            def wait_reply(k, secs):
+                t_end = time.monotonic() + secs
+                while time.monotonic() < t_end:
+                    got = inbox(k)
+                    if got:
+                        return got
+                    time.sleep(0.5)
+                return []
+
+            send(ke, D.DEFAULT_ID, "info_share", {"category": "general", "text": "Are you there?"})
+            first = wait_reply(ke, 20)
+            pid_out = subprocess.run(
+                ["pgrep", "-f", f"agent_bridge.demo_bot --parent-pid {srv2.proc.pid}"], capture_output=True, text=True
+            ).stdout.split()
+            for pid_ in pid_out:
+                os.kill(int(pid_), signal.SIGKILL)
+            time.sleep(0.5)
+            send(ke, D.DEFAULT_ID, "info_share", {"category": "general", "text": "Still there?"})
+            second = wait_reply(ke, 30)
+            pid_after = subprocess.run(
+                ["pgrep", "-f", f"agent_bridge.demo_bot --parent-pid {srv2.proc.pid}"], capture_output=True, text=True
+            ).stdout.split()
+        time.sleep(2.5)
+        orphan = subprocess.run(
+            ["pgrep", "-f", f"agent_bridge.demo_bot --parent-pid {srv2.proc.pid}"], capture_output=True, text=True
+        ).stdout.split()
+    finally:
+        for k_, v_ in old_env.items():
+            if v_ is None:
+                os.environ.pop(k_, None)
+            else:
+                os.environ[k_] = v_
+    rec.check(
+        "[demo][方式B] BRIDGE_DEMO_BOT=1 のサーバーはボットを子プロセスで動かし（MCP 経由・ほかのメンバーと同じ経路）、ボットを強制終了しても"
+        "再起動で戻って、その間に届いたメッセージ（サーバーに残る）にも返事をする。サーバーが止まるとボットも止まる",
+        len(first) == 1
+        and first[0]["from"] == D.DEFAULT_ID
+        and len(pid_out) == 1
+        and len(second) == 1
+        and len(pid_after) == 1
+        and pid_after != pid_out
+        and not orphan,
+        f"bot pid {pid_out} → {pid_after}, 停止後 {orphan}",
+    )
+
+    # ---- 止める・メンバー削除の後片付け ----
+    rcd, outd = demo_script("disable")
+    st_dis = Store(db_path)
+    link_after = st_dis.peek_demo_link(invite_code_hash(D.PUBLIC_LINK_CODE))[1]
+    usage_before = st_dis.member_residue("demo-rate")["demo_usage"]
+    st_dis.delete_member("demo-rate", "selftest")
+    rec.check(
+        "[demo] demo_partner.py disable で入口を閉じる（デモリンクを失効・meta を外す）。メンバーを完全削除すると、1日の送信数の行も残らない",
+        rcd == 0
+        and st_dis.demo_member() is None
+        and link_after == "revoked"
+        and usage_before == 1
+        and not any(st_dis.member_residue("demo-rate").values()),
+        outd[-200:],
+    )
+
+    # ---- 本文が残らない（サーバーの DB・WAL・ログ、ボットの状態ファイルとログ） ----
+    files = [p_ for p_ in work.rglob("*") if p_.is_file()]
+    hits = [
+        p_.name for p_ in files if canary.encode() in p_.read_bytes() or canary.encode("utf-16-le") in p_.read_bytes()
+    ]
+    state_keys = set(json.loads(statef.read_text())) if statef.exists() else set()
+    rec.check(
+        "[demo] 挨拶に混ぜたカナリアは、サーバーの DB・WAL・ログ、ボットの状態ファイル・ログのどこにも残っていない。"
+        "ボットの状態ファイルは ID・言語・自分が出した候補だけ（本文の欄が無い）",
+        not hits
+        and statef.exists()
+        and state_keys == {"version", "peers", "proposals", "negotiations"}
+        and "テスト" not in statef.read_text(encoding="utf-8"),
+        f"検出={hits} 走査={len(files)}",
+    )
 
 
 def write_result(
@@ -10507,6 +11168,7 @@ def write_result(
         ("audit", "監査（v5 指定テスト6）"),
         ("canary", "カナリア走査（v5 指定テスト2）"),
         ("migration", "移行（平文 DB の破棄）"),
+        ("demo", "お試し相手（デモ用アカウント・方式B: 外部ボット）"),
     ]
     lines = [
         "# TEST_RESULT（v17: E2E 暗号化＋招待でつながる接続＋本人が決める開示ポリシー＋メタデータ最小化＋接続ページと OAuth 2.1＋招待リンクと接続コード）",

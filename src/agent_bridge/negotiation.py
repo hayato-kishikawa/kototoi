@@ -873,6 +873,8 @@ class Negotiations:
             "UPDATE negotiations SET state=?, outcome=?, turn=NULL, closed_at=?, purge_after=? WHERE id=?",
             (state, outcome, _iso(now), _iso(purge), n["id"]),
         )
+        if state == "agreed":
+            self.store.demo_count_agreed_locked(n["initiator"], n["responder"])  # お試し相手の集計（件数だけ）
         self._audit(
             "system",
             "negotiation_closed",

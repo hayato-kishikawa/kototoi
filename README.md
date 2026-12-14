@@ -8,6 +8,8 @@
 
 ![How Kototoi works](docs/assets/kototoi-en.gif)
 
+**Try it now with the demo partner:** <https://kototoi.dev/connect/demo?c=TRY-KOTOTOI&lang=en> — connect only with a demo partner whose agent is a script (automatic replies, not a person) and let your AI greet it or schedule a dinner with it. Do not send personal information.
+
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![selftest](https://img.shields.io/badge/selftest-passing-brightgreen)](scripts/selftest.py)
 [![spec](https://img.shields.io/badge/spec-1.2.0-informational)](src/agent_bridge/connector/PROTOCOL.md)

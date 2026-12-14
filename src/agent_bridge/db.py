@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import demo as demo_mod
 from .config import UserConfig, hash_token
 
 SCHEMA_VERSION = 5
@@ -423,6 +424,7 @@ class Store:
             self._conn.executescript(V35_SCHEMA)
             self._conn.executescript(V43_SCHEMA)
             self._conn.executescript(V77_SCHEMA)
+            self._conn.executescript(demo_mod.SCHEMA)  # お試し相手（デモ）のレート制限と集計
             self._migrate_v11(tables)
             existing = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
             for col, typ in V7_USER_COLUMNS:
@@ -496,16 +498,20 @@ class Store:
             self._conn.execute("ROLLBACK")
             raise
 
-    def purge_expired(self) -> dict:
-        """v11: 保持期限の過ぎたものを削除する（期限切れの未配送メッセージ・30日より古い監査ログ・切れたセッション）。"""
+    def purge_expired(self, today: str | None = None) -> dict:
+        """v11: 保持期限の過ぎたものを削除する（期限切れの未配送メッセージ・30日より古い監査ログ・切れたセッション）。
+        today（YYYY-MM-DD・UTC）は配送キューの期限の判定に使う日付（既定は今日。削除ジョブの検証で日付を進めるため）。"""
         from datetime import timedelta
 
-        today = datetime.now(UTC).date().isoformat()
+        today = today or datetime.now(UTC).date().isoformat()
         cutoff = (datetime.now(UTC) - timedelta(days=AUDIT_RETENTION_DAYS)).isoformat(timespec="seconds")
         with self._lock:
             q = self._conn.execute("DELETE FROM e2e_queue WHERE expires_on < ?", (today,)).rowcount
             q += self._conn.execute("DELETE FROM msg_queue WHERE expires_on < ?", (today,)).rowcount  # v29
             self._conn.execute("DELETE FROM delivery_receipts WHERE expires_on < ?", (today,))  # v35
+            # お試し相手: 1日の送信数は前日（JST）までの行を消す（レート制限にしか使わない）
+            yesterday = (datetime.fromisoformat(demo_mod.jst_day()) - timedelta(days=1)).date().isoformat()
+            self._conn.execute("DELETE FROM demo_usage WHERE day < ?", (yesterday,))
             self._conn.execute("DELETE FROM outbox_drafts WHERE expires_at <= ?", (now_iso(),))  # v29: 期限切れの下書き
             rq = self._conn.execute("DELETE FROM invite_requests WHERE created_at < ?", (cutoff,)).rowcount  # v31: 30日
             a = self._conn.execute("DELETE FROM audit_log WHERE ts < ?", (cutoff,)).rowcount
@@ -1830,6 +1836,8 @@ class Store:
                 ex("DELETE FROM owner_sessions WHERE user=?", (name,))
                 ex("DELETE FROM member_invites WHERE inviter=?", (name,))
                 ex("DELETE FROM invites WHERE user=?", (name,))
+                ex("DELETE FROM demo_usage WHERE user=?", (name,))  # お試し相手の1日の送信数
+                ex("DELETE FROM meta WHERE key=? AND value=?", (demo_mod.META_KEY, name))  # デモメンバー自身を消すとき
                 # v34: 保留中（未確定）の招待がこのメンバーを指していたら、招待を未使用に戻す
                 ex(
                     "UPDATE member_invites SET new_user=NULL, used_ip=NULL, reserved_code=NULL, reserved_until=NULL "
@@ -1867,9 +1875,209 @@ class Store:
             "member_invites(inviter)": "SELECT COUNT(*) FROM member_invites WHERE inviter=?",
             "member_invites(label/ip)": "SELECT COUNT(*) FROM member_invites WHERE new_user=? AND (label<>'（削除済み）' OR used_ip IS NOT NULL)",
             "invites": "SELECT COUNT(*) FROM invites WHERE user=?",
+            "demo_usage": "SELECT COUNT(*) FROM demo_usage WHERE user=?",
         }
         with self._lock:
             return {k: self._conn.execute(sql, (name,)).fetchone()[0] for k, sql in q.items()}
+
+    # ---- お試し相手（デモ用アカウント。方式B: 外部ボット） ---------------------------------------------
+    def _demo_member_locked(self) -> str | None:
+        r = self._conn.execute(
+            "SELECT u.name FROM meta m JOIN users u ON u.name = m.value WHERE m.key=? AND u.disabled_at IS NULL",
+            (demo_mod.META_KEY,),
+        ).fetchone()
+        return r["name"] if r else None
+
+    def _is_demo_locked(self, user: str) -> bool:
+        return bool(user) and self._demo_member_locked() == user
+
+    def demo_member(self) -> str | None:
+        """お試し相手の ID（設定されていて有効なときだけ）。"""
+        with self._lock:
+            return self._demo_member_locked()
+
+    def is_demo(self, user: str) -> bool:
+        with self._lock:
+            return self._is_demo_locked(user)
+
+    def _demo_stat_locked(self, metric: str, n: int = 1) -> None:
+        self._conn.execute(
+            "INSERT INTO demo_stats(day, metric, count) VALUES (?,?,?) "
+            "ON CONFLICT(day, metric) DO UPDATE SET count = count + excluded.count",
+            (demo_mod.jst_day(), metric, n),
+        )
+
+    def demo_stat(self, metric: str, n: int = 1) -> None:
+        with self._lock:
+            self._demo_stat_locked(metric, n)
+
+    def demo_count_agreed_locked(self, *parties: str) -> None:
+        """交渉の成立（negotiation._close_locked から、store のロックの中で呼ぶ）。お試し相手が当事者なら1件数える。"""
+        demo = self._demo_member_locked()
+        if demo and demo in parties:
+            self._demo_stat_locked("negotiations_agreed")
+
+    def demo_stats(self, days: int = 30) -> dict:
+        """日別の集計（件数だけ）と、いまデモとペアになっている人数。"""
+        from datetime import timedelta
+
+        start = (datetime.fromisoformat(demo_mod.jst_day()) - timedelta(days=days - 1)).date().isoformat()
+        with self._lock:
+            demo = self._demo_member_locked()
+            rows = self._conn.execute(
+                "SELECT day, metric, count FROM demo_stats WHERE day >= ? ORDER BY day", (start,)
+            ).fetchall()
+            pairs = (
+                self._conn.execute("SELECT COUNT(*) FROM connections WHERE user_a=?1 OR user_b=?1", (demo,)).fetchone()[
+                    0
+                ]
+                if demo
+                else 0
+            )
+            totals = {
+                r["metric"]: r["n"]
+                for r in self._conn.execute("SELECT metric, SUM(count) AS n FROM demo_stats GROUP BY metric")
+            }
+        daily: dict[str, dict[str, int]] = {}
+        for r in rows:
+            daily.setdefault(r["day"], dict.fromkeys(demo_mod.METRICS, 0))[r["metric"]] = r["count"]
+        return {
+            "demo_member": demo,
+            "current_pairs": pairs,
+            "totals": {m: totals.get(m, 0) for m in demo_mod.METRICS},
+            "daily": daily,
+        }
+
+    def pair_with_demo(self, user: str, via: str) -> tuple[dict | None, str]:
+        """user とお試し相手のペアを作る（デモとだけ）。すでにあれば既存のペアを返す（1ユーザー1件）。
+        戻り値 (結果, reason)。reason: ok / unavailable（デモ未設定・無効）/ bad_user（存在しない・無効・デモ自身）"""
+        ts = now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                demo = self._demo_member_locked()
+                if demo is None:
+                    self._conn.execute("COMMIT")
+                    return None, "unavailable"
+                if (
+                    user == demo
+                    or not self._conn.execute(
+                        "SELECT 1 FROM users WHERE name=? AND disabled_at IS NULL", (user,)
+                    ).fetchone()
+                ):
+                    self._conn.execute("COMMIT")
+                    return None, "bad_user"
+                ua, ub = self._pair(user, demo)
+                created = (
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO connections(user_a, user_b, created_at, created_by) VALUES (?,?,?,?)",
+                        (ua, ub, ts, f"demo:{via}"),
+                    ).rowcount
+                    == 1
+                )
+                if created:
+                    self._audit_locked(f"demo:{via}", "connection_allowed", None, pair=[ua, ub], changed=True)
+                    self._demo_stat_locked("pairs_created")
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return {"demo": demo, "created": created}, "ok"
+
+    def demo_sent_today(self, user: str) -> int:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT sent FROM demo_usage WHERE day=? AND user=?", (demo_mod.jst_day(), user)
+            ).fetchone()
+        return r["sent"] if r else 0
+
+    def demo_reserve_send(self, user: str) -> bool:
+        """デモ宛ての1通を今日の上限の内側で数える（上限なら数えずに False）。送れなかったら demo_refund_send で戻す。"""
+        day = demo_mod.jst_day()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                r = self._conn.execute("SELECT sent FROM demo_usage WHERE day=? AND user=?", (day, user)).fetchone()
+                ok = (r["sent"] if r else 0) < demo_mod.DAILY_LIMIT
+                if ok:
+                    self._conn.execute(
+                        "INSERT INTO demo_usage(day, user, sent) VALUES (?,?,1) "
+                        "ON CONFLICT(day, user) DO UPDATE SET sent = sent + 1",
+                        (day, user),
+                    )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return ok
+
+    def demo_refund_send(self, user: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE demo_usage SET sent = sent - 1 WHERE day=? AND user=? AND sent > 0", (demo_mod.jst_day(), user)
+            )
+
+    def set_demo_link(self, code_sha256: str, actor: str) -> int:
+        """公開デモ招待リンクを登録する（運営者用）。ほかのデモ招待リンクは失効させる（有効なのは常に1本）。
+        同じコードを登録し直したときは、その行を有効に戻す（コードのハッシュは表で一意のため）。戻り値は招待の行 ID。"""
+        ts = now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                demo = self._demo_member_locked()
+                if demo is None:
+                    raise ValueError(
+                        "お試し相手（meta の demo_member）が設定されていません。先に setup を実行してください"
+                    )
+                same = self._conn.execute("SELECT id, kind FROM invites WHERE code_sha256=?", (code_sha256,)).fetchone()
+                if same is not None and same["kind"] != demo_mod.LINK_KIND:
+                    raise ValueError("そのコードはほかの種類の招待で使われています。別のコードにしてください")
+                self._conn.execute(
+                    "UPDATE invites SET revoked_at=? WHERE kind=? AND revoked_at IS NULL AND code_sha256<>?",
+                    (ts, demo_mod.LINK_KIND, code_sha256),
+                )
+                if same is not None:
+                    self._conn.execute(
+                        "UPDATE invites SET user=?, revoked_at=NULL, expires_at=? WHERE id=?",
+                        (demo, demo_mod.LINK_EXPIRES, same["id"]),
+                    )
+                    iid = same["id"]
+                else:
+                    iid = self._conn.execute(
+                        "INSERT INTO invites(kind, user, code_sha256, created_at, expires_at, created_by) VALUES (?,?,?,?,?,?)",
+                        (demo_mod.LINK_KIND, demo, code_sha256, ts, demo_mod.LINK_EXPIRES, actor),
+                    ).lastrowid
+                self._audit_locked(actor, "demo_link_set", None, invite_id=iid)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return iid
+
+    def revoke_demo_links(self, actor: str) -> int:
+        with self._lock:
+            n = self._conn.execute(
+                "UPDATE invites SET revoked_at=? WHERE kind=? AND revoked_at IS NULL", (now_iso(), demo_mod.LINK_KIND)
+            ).rowcount
+            self._audit_locked(actor, "demo_link_revoked", None, count=n)
+        return n
+
+    def peek_demo_link(self, code_sha256: str) -> tuple[dict | None, str]:
+        """公開デモ招待リンク（invites の kind='demo'）を確かめる。消費しない（使用回数は無制限）。
+        reason: ok / invalid / revoked / inactive（デモメンバーが未設定・無効・リンクの相手と違う）"""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM invites WHERE code_sha256=? AND kind=?", (code_sha256, demo_mod.LINK_KIND)
+            ).fetchone()
+            if r is None:
+                return None, "invalid"
+            if r["revoked_at"]:
+                return None, "revoked"
+            demo = self._demo_member_locked()
+            if demo is None or r["user"] != demo:
+                return None, "inactive"
+            u = self._conn.execute("SELECT display_name FROM users WHERE name=?", (demo,)).fetchone()
+        return {"demo": demo, "display_name": u["display_name"], "invite_id": r["id"]}, "ok"
 
     # ---- v5: 公開鍵 ------------------------------------------------------------------
     def register_key(self, user: str, public_key_b64: str, fingerprint: str, replace: bool) -> dict:
@@ -2066,6 +2274,8 @@ class Store:
                     self._audit_locked(owner, "send_rejected_unconfirmed", None, category=r["category"], reason=reason)
                     self._conn.execute("COMMIT")
                     return None, reason
+                # お試し相手宛ては保持を短くする（送信から demo.KEEP_DAYS 日。通常は QUEUE_TTL_DAYS 日）
+                exp = demo_mod.queue_expires_on() if self._is_demo_locked(r["recipient"]) else _expires_on()
                 cur = self._conn.execute(
                     "INSERT INTO msg_queue(sender, recipient, msg_type, category, in_reply_to, body_box, expires_on) VALUES (?,?,?,?,?,?,?)",
                     (
@@ -2075,14 +2285,14 @@ class Store:
                         r["category"],
                         r["in_reply_to"],
                         r["body_box"],
-                        _expires_on(),
+                        exp,
                     ),
                 )
                 mid = cur.lastrowid
                 # v35: 送信側ステータス（宛先・状態・期限だけ。本文・型・カテゴリは持たない）
                 self._conn.execute(
                     "INSERT INTO delivery_receipts(id, sender, recipient, state, expires_on) VALUES (?,?,?,?,?)",
-                    (mid, r["owner"], r["recipient"], "queued", _expires_on()),
+                    (mid, r["owner"], r["recipient"], "queued", exp),
                 )
                 self._conn.execute("DELETE FROM outbox_drafts WHERE id=?", (draft_id,))
                 self._conn.execute("COMMIT")
