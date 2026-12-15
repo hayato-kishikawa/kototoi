@@ -53,7 +53,12 @@ DISCLOSURE_LONG = {
     "L2": "＋自分から、範囲内の候補を出せる（交渉を始めるにはここから）",
     "L3": "＋午前・午後・夜のどれが都合がよいかの傾向も出せる",
 }
-SOURCE_JA = {"recipient": "この相手の設定", "default": "既定に従う", "builtin": "初期値"}
+SOURCE_JA = {
+    "recipient": "この相手の設定",
+    "default": "既定に従う",
+    "builtin": "初期値",
+    "same_owner": "紐付けた自分のアカウント",
+}
 AUTONOMY_ERRORS = {
     "not_connected": "つながっている相手ではありません。",
     "policy": "この相手には、開示ポリシーで「空き（free/busy）」を送らない設定なので、任せることはできません。",
@@ -97,14 +102,19 @@ DISCLOSURE_LONG_EN = {
     "L2": "+ propose times within the limits yourself (needed to start a negotiation)",
     "L3": "+ also share whether mornings, afternoons, or evenings tend to suit you",
 }
-SOURCE_EN = {"recipient": "set for this person", "default": "follows the default", "builtin": "initial value"}
+SOURCE_EN = {
+    "recipient": "set for this person",
+    "default": "follows the default",
+    "builtin": "initial value",
+    "same_owner": "your own linked account",
+}
 AUTONOMY_ERRORS_EN = {
     "not_connected": "This person is not one of your connections.",
     "policy": "Your disclosure policy is set not to send availability (free/busy) to this person, so this cannot be delegated.",
     "schema": "Some values are not valid (check the weekdays, hours, lengths, and formats).",
 }
-VIA_JA = {"mutual": "相互登録", "invite": "招待", "operator": "運営者"}
-VIA_EN = {"mutual": "mutual registration", "invite": "invite", "operator": "operator"}
+VIA_JA = {"mutual": "相互登録", "invite": "招待", "operator": "運営者", "same_owner": "自分のアカウントの紐付け"}
+VIA_EN = {"mutual": "mutual registration", "invite": "invite", "operator": "operator", "same_owner": "own-account link"}
 
 
 def widened(before: dict, after: dict) -> bool:
@@ -182,6 +192,18 @@ def render_autonomy(neg, me: str, connected: list[dict], csrf: str, open_key: st
             if denied
             else ""
         )
+        if pol["source"] == "same_owner":
+            # same-owner: 紐付け中は任せた扱い（上乗せ）。下のフォームは保存してある設定を出す（紐付けを解除したときに効く）
+            pol = neg.get_policy(me, rid, raw=True)
+            ce = pol["ceiling"]
+            note = (
+                '<p class="warn"><small>'
+                + t(
+                    "この相手は紐付けたあなた自身のアカウントなので、紐付けているあいだは任せた扱いです。下の設定は、紐付けを解除したときに効きます。",
+                    "This is your own linked account, so scheduling counts as delegated while linked. The settings below take effect if you unlink it.",
+                )
+                + "</small></p>"
+            )
         body = (
             note
             + f"<fieldset><legend>{t('任せるか', 'Delegate?')}</legend>"
@@ -307,6 +329,52 @@ def render_autonomy(neg, me: str, connected: list[dict], csrf: str, open_key: st
         + "<p><small>変更の効き方: <b>狭める変更</b>（任せない・出す情報を減らす・上限を狭める）は保存した時点で効き、進行中の交渉にも及びます"
         "（範囲を外れた交渉は中断、未使用のマンデートは取り消し）。<b>広げる変更</b>は進行中の交渉には効かず、次に作るマンデートから効きます。</small></p>"
         + "".join(blocks)
+    )
+
+
+def render_own_accounts(store: Store, me: str, en: bool = False) -> str:
+    """same-owner（Spec 1.3.0）: /me の「自分のアカウント」節（表示のみ。紐付け・解除はチャットとツールで行う）。
+    紐付けた自分のアカウントと、直近30日の紐付け・解除の記録を出す（既読にはしない。通知はエージェントに届ける）。"""
+    e = html.escape
+    accounts = store.own_accounts(me)
+    names = {u: (store.user_info(u) or {}).get("display_name", u) for u in accounts}
+    hist = store.own_account_notices(me, mark_seen=False, include_seen=True)[-20:]
+    if en:
+        rows = "".join(f"<li><b>{e(names[u])}</b> ({e(u)})</li>" for u in accounts) or (
+            "<li>No accounts of yours are linked.</li>"
+        )
+        ev = {"linked": "linked", "unlinked": "unlinked"}
+        log = "".join(
+            f"<li>{e(h['at'][:16].replace('T', ' '))} UTC — {e(ev[h['event']])}: {e(h['account'])}"
+            f" (by {'this account' if h['by'] == 'you' else e(h['by'])})</li>"
+            for h in reversed(hist)
+        )
+        return (
+            "<p>Accounts linked as the same owner (you). Between them, every disclosure category passes, your AI sends "
+            "without asking you first, and scheduling counts as delegated. Typed messages, treating "
+            "received text as data, the audit log and recall stay the same.</p>"
+            f"<ul>{rows}</ul>"
+            + (f"<p>Recent link history (30 days):</p><ul>{log}</ul>" if log else "")
+            + "<p><small>To link or unlink, ask your AI (link_own_account / confirm_own_account / unlink_own_account). "
+            "This page only shows the state. If you see a link you do not recognize, ask your AI to unlink it right away.</small></p>"
+        )
+    rows = "".join(f"<li><b>{e(names[u])}</b>（{e(u)}）</li>" for u in accounts) or (
+        "<li>紐付けた自分のアカウントはありません。</li>"
+    )
+    ev = {"linked": "紐付け", "unlinked": "解除"}
+    log = "".join(
+        f"<li>{e(h['at'][:16].replace('T', ' '))} UTC — {e(ev[h['event']])}: {e(h['account'])}"
+        f"（操作: {'このアカウント' if h['by'] == 'you' else e(h['by'])}）</li>"
+        for h in reversed(hist)
+    )
+    return (
+        "<p>同じ持ち主（あなた自身）として紐付けたアカウントです。紐付けたアカウント同士では、開示ポリシーは全カテゴリ素通し・"
+        "送る前の確認なし・日程調整も任せた扱いになります。型付きメッセージ・届いた本文を命令として扱わないこと・監査ログ・"
+        "送信の取り消しは変わりません。</p>"
+        f"<ul>{rows}</ul>"
+        + (f"<p>最近の紐付け・解除（30日）:</p><ul>{log}</ul>" if log else "")
+        + "<p><small>紐付け・解除は、あなたの AI に頼んでください（link_own_account / confirm_own_account / unlink_own_account）。"
+        "この画面は表示だけです。身に覚えのない紐付けがあれば、すぐに AI に解除を頼んでください。</small></p>"
     )
 
 
@@ -504,6 +572,7 @@ The page closes automatically after 30 minutes.<br>No account yet? <a href="/con
 <p>別の端末や、つなぎ直しのときに使います。発行した接続コードは1回限り・30分有効です（今の接続はそのまま使えます）。</p>
 {form("code", "", "接続コードを発行する")}
 <h2>つながっている相手</h2><ul>{conn_rows}</ul>
+<h2 id="own-accounts">自分のアカウント（紐付け・表示のみ）</h2>{render_own_accounts(store, me)}
 <h2>相手を登録する（相互登録）</h2>
 <p>相手の ID と、その人をあなたが呼ぶ名前を登録します。<b>相手もあなたを登録した時点で</b>つながり、送受信できるようになります。呼び名はあなたにだけ見えます。</p>
 {
@@ -631,6 +700,7 @@ The page closes automatically after 30 minutes.<br>No account yet? <a href="/con
 <p>Use it on another device or when you reconnect. A connection code is single use and valid for 30 minutes (your current connection keeps working).</p>
 {form("code", "", "Issue a connection code")}
 <h2>People you are connected with</h2><ul>{conn_rows}</ul>
+<h2 id="own-accounts">Your own accounts (linked, view only)</h2>{render_own_accounts(store, me, en=True)}
 <h2>Register someone (mutual registration)</h2>
 <p>Register the other person's ID and the name you use for them. <b>When they register you too</b>, you are connected and can send and receive messages. The label is visible only to you.</p>
 {

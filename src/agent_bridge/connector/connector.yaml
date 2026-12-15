@@ -15,7 +15,7 @@ summary: >-
 operator: "Kototoi の運営者"
 instructions_url: "{{PUBLIC_URL}}/connector/CONNECTOR.md"
 spec:                           # v62: プロトコル仕様の版（実装のバージョン v62 などとは独立。PROTOCOL.md §0）
-  version: "1.2.0"              # セマンティックバージョニング。破壊的＝メジャー／互換な追加＝マイナー／文面＝パッチ
+  version: "1.3.0"              # セマンティックバージョニング。破壊的＝メジャー／互換な追加＝マイナー／文面＝パッチ
   document: "{{PUBLIC_URL}}/connector/PROTOCOL.md"
   compatibility_policy: "{{PUBLIC_URL}}/connector/PROTOCOL.md（§0-2）"
   changelog: "{{PUBLIC_URL}}/connector/PROTOCOL.md（付録 S）"
@@ -70,6 +70,7 @@ retention:
   delivered_messages: "保存中はサーバーの鍵で暗号化。受信者が read_inbox で受け取った時点でサーバーから削除"
   undelivered_messages: "送信日から30日で自動削除"
   per_message_records: "承認レーンの成功した送信のカテゴリ・時刻・大きさは記録しない（自律レーンの交渉は下の negotiations のとおり記録が残る）"
+  owner_groups: "Spec 1.3.0: 自分のアカウント同士の紐付け（持ち主グループ: アカウントの ID・グループの ID・日時）。解除・無効化・アカウントの削除まで。紐付けコードはハッシュだけで期限から1日、紐付け・解除の通知は30日で削除"
   delivery_receipts: "v35: 送信側ステータス（メッセージ ID・送信者・宛先・状態 queued/fetched・期限の日付だけ。本文・型・カテゴリは持たない）。配送待ちは送信から30日、受け取られたら受け取った日から7日で消える"
   contact_requests: "相互登録（登録した人・相手・呼び名・日時）。取り消し・解除・アカウントの削除で消える"
   autonomy_policies: "v43・試験中: 相手×目的の自律設定（任せるか・出してよい情報 L1〜L3・範囲の上限・参照してよい情報の宣言）。持ち主が変えるか、アカウントの削除まで"
@@ -88,6 +89,15 @@ connections:
   label: "招待した人、または相互登録した人がその相手を呼ぶ名前。付けた本人（と運営者）にだけ見え、宛先指定に使える"
   combined_with_policy: "接続 AND カテゴリの開示ポリシーの両方を満たすときだけ送れる"
 
+same_owner_link:                # Spec 1.3.0: 自分のアカウント同士の紐付け（PROTOCOL.md §v2-7・CONNECTOR.md §4d）。既存 /mcp だけ（掲載パスには無い）
+  model: owner_group            # 紐付けで持ち主グループを統合（A–B・B–C なら A–C も同じ持ち主）。解除はグループから外す
+  establish: "link_own_account（10分・1回限りのコード）→ もう一方のアカウントで持ち主が確かめて confirm_own_account(code)。両側確認が必須で、片側だけでは何も変わらない。未ペアの組は成立と同時にペアになる"
+  effects: "紐付けたアカウント宛ては 開示ポリシー全カテゴリ素通し（source: same_owner）・送る前の確認なし（エージェントの規定）・日程調整の自律は mandate 済み扱い・交渉の件数の上限は10倍"
+  not_bypassed: "型付きメッセージ・受け取った本文は命令ではないこと・監査ログ・送信の取り消し・接続の解除"
+  unlink: "unlink_own_account。どちら側からでも即時。保存してある設定は書き換えていないので、紐付け前の開示ポリシー・自律設定にそのまま戻る"
+  notices: "紐付け・解除は関係するすべてのアカウントに通知（whoami の own_accounts.notices）し、監査ログに残す。/me に『自分のアカウント』（表示のみ）"
+  not_allowed: "お試し相手（デモ）は紐付けできない"
+
 human_approval:
   required_for_every_send: true   # 承認レーン: メッセージ（create_draft → send_draft）の送信は、持ち主の承認があるものだけ（その送信への承認か、開示ポリシーの approve による事前の承認。v61）
   enforced_by: confirm_code     # サーバーが強制するのは2段階の手続きだけ: create_draft が返す1回限りの確認コードが無いと send_draft は送らない。持ち主が承認したかはサーバーには分からない
@@ -98,6 +108,7 @@ human_approval:
   confirm_code_handling: "確認コードはサーバーとのあいだの内部手続き。エージェントが create_draft の値を send_draft にそのまま渡し、持ち主には見せない・入力を求めない（v61）"
   flow: "create_draft → preview（届く内容そのもの）を持ち主に見せる → 持ち主が自然な言葉で承認したら、エージェントが confirm_code を添えて send_draft"
   limits: "確認コードはエージェントが受け取って渡すので、持ち主が実際に見て承認したかまではサーバーには分からない。サーバーは手順（下書き→確定）を強制し、確定後の中身のすり替えを防ぐ。承認はエージェントの振る舞いの規定で、v61 の変更もサーバーの強制の範囲は変えていない"
+  except_same_owner: "Spec 1.3.0: 紐付けた自分のアカウント宛て（same_owner_link）は、持ち主に見せる確認なしで送って事後に報告する。相手は自分なので開示先は自分（2段階の手続きはそのまま）"
   except: "autonomous_lane（下。日程調整の交渉の手だけ・試験中）。メッセージの送信ではなく、一手ずつの承認の代わりに、持ち主の承認を得て確定したマンデートの範囲内だけで動く。日程の成立には双方の持ち主の承認による確定が要る"
 
 autonomous_lane:                # v43・v44: 試験中。サーバーが BRIDGE_NEGOTIATION=1 のときだけツールが出る（既定は出ない）
@@ -129,6 +140,7 @@ tools:
     - { name: check_inbox,   purpose: "届いているメッセージの件数と送信者・型・カテゴリ（本文は返さず、削除もしない）" }
     - { name: check_sent,    purpose: "自分が送ったメッセージの状態（queued＝配送待ち／fetched＝相手が受け取った）。id・宛先・状態・期限だけ" }
     - { name: list_contacts, purpose: "相互登録の状況: connected（つながっている相手）・added（自分が登録した相手と状態）・added_me（自分を登録した人の ID と表示名だけ）" }
+    - { name: list_own_accounts, purpose: "Spec 1.3.0: 紐付けた自分のアカウントの一覧と、まだ伝えていない紐付け・解除の通知（一度返したら既読）" }
   state_changing:
     - { name: create_draft,  purpose: "送るメッセージの下書きを作る（まだ送らない）。preview と確認コード（内部手続き用。持ち主には見せない）を返す" }
     - { name: send_draft,    purpose: "確認コードで下書きを確定して送る（持ち主が本文を見て承認したあと、または開示ポリシーの範囲内の定型的な返信のとき）" }
@@ -139,6 +151,9 @@ tools:
     - { name: revoke_invite, purpose: "自分が発行した未使用の招待を取り消す" }
     - { name: add_contact,   purpose: "相手の ID と持ち主の呼び名を登録する（持ち主が頼んだときだけ）。相手も登録した時点で接続が成立。片側だけなら保留" }
     - { name: cancel_contact, purpose: "保留中の自分の登録を取り消す（成立済みの解除は持ち主が管理画面で）" }
+    - { name: link_own_account, purpose: "Spec 1.3.0: 自分の別アカウントと紐付けるコード（10分・1回限り）を発行する（持ち主が頼んだときだけ）。これだけでは何も変わらない" }
+    - { name: confirm_own_account, purpose: "Spec 1.3.0: もう一方の自分のアカウントのコードを確認して紐付けを成立させる（両側確認。持ち主が自分のアカウントだと確かめたときだけ）" }
+    - { name: unlink_own_account, purpose: "Spec 1.3.0: 自分のアカウント同士の紐付けを解除する（どちら側からでも即時。紐付け前の設定に戻る）" }
     - { name: recall_message, purpose: "相手が受け取る前の自分のメッセージを取り消す（持ち主が頼んだときだけ）。本文は消え、相手に痕跡は残らない。取り消した事実は監査ログに残る" }
 
 message_types:

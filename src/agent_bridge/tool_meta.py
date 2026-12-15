@@ -33,6 +33,11 @@ TOOL_META: dict[str, tuple[str, bool, bool, bool]] = {
     "create_invite": ("招待リンクを作る", False, False, False),
     "list_invites": ("発行した招待の一覧", True, False, False),
     "revoke_invite": ("招待を取り消す", False, True, False),
+    # --- same-owner（Spec 1.3.0）: 自分のアカウント同士の紐付け（既存 /mcp だけ。掲載パスには出さない） ---
+    "link_own_account": ("自分の別アカウントとの紐付けコードを発行", False, False, False),
+    "confirm_own_account": ("紐付けコードで自分のアカウント同士を紐付け", False, True, False),
+    "unlink_own_account": ("自分のアカウント同士の紐付けを解除", False, True, False),
+    "list_own_accounts": ("紐付けた自分のアカウントの一覧", True, False, False),
     # --- 旧方式（E2E。BRIDGE_LEGACY_E2E_TOOLS=1 のときだけ） ---
     "register_key": ("公開鍵を登録（旧方式）", False, True, False),
     "get_public_key": ("公開鍵を取得（旧方式）", True, False, False),

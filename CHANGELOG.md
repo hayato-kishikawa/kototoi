@@ -2,6 +2,17 @@
 
 Kototoi（v71 までの名称は Personal Agent Connector／パーソナルエージェントコネクター、v23 までの作業名は agent-bridge）の機能と設計の変更をまとめたものです。日付はすべて 2026-12-08（パイロットの初期開発期間）です。
 
+## 自分のアカウント同士の紐付け（same-owner link）（2026-12-15・Spec 1.3.0）
+- 同じ持ち主のアカウント同士（家と職場、Muse と claude.ai など）を**持ち主グループ**として紐付けられるようにしました。紐付けたアカウント宛ては、開示ポリシーが全カテゴリ素通し（`third_party` を含む。`get_policy` の `source: same_owner`）、送る前の持ち主の確認なし（エージェントの規定。`create_draft` に `same_owner: true`）、日程調整の自律は `mandate` 済み扱い（`get_autonomy_policy` の `source: same_owner`。相手側も任せた扱いなので `awaiting_owner` にならない）、交渉の件数の上限は通常の10倍（グループ外とは別に数える）。
+- 成立は両側確認: `link_own_account` が紐付けコード（`OWN-XXXX-XXXX-XXXX`・10分・1回限り・新しく発行すると前の未使用分は無効）を出し、もう一方のアカウントで `confirm_own_account(code)` を呼んだ時点で成立。片側だけでは何も変わらない。統合式で、A–B と B–C を紐付けると A–C も同じ持ち主。グループ内で未ペアの組には成立と同時にペア（`created_by=same_owner`・`list_contacts` の `via: same_owner`）を作り、既存のペアは格上げ。
+- 解除は `unlink_own_account(user_id?)`（どちら側からでも即時。省略で自分が抜ける・指定でそのアカウントを外す）。保存してある開示ポリシー・自律設定は紐付け中も書き換えず判定時に上から重ねるだけなので、解除で紐付け前の設定にそのまま戻る。紐付けで任せた扱いだった進行中の交渉は、自律設定を狭めたときと同じく見直す（`cancelled`・`policy`）。ペアは残る。
+- 紐付け・解除は関係するすべてのアカウントに通知（`whoami` の `own_accounts.notices`・`list_own_accounts`。一度返したら既読・30日で削除）し、監査ログに `own_link_code_issued`・`own_account_linked`・`own_link_rejected`（理由）・`own_account_unlinked` を残す（本文なし）。`/me` に「自分のアカウント（紐付け・表示のみ）」節（日英）。
+- 素通しにしないもの: 型付きメッセージ・受け取った本文は命令ではないこと・監査ログ・送信の取り消し・接続の解除。お試し相手（デモ）は紐付けできない。コードの発行と入力はアカウントごとに1時間10回まで（既存の `RateLimiter`）。グループは20アカウントまで。コードの平文は保存しない（ハッシュだけ）。メンバーの無効化・完全削除ではグループから外れる（残った側に通知）。
+- ツールは既存 `/mcp` だけ（4つ）。掲載パス `/mcp/directory` の17ツールは変えていない。
+- 実装: `src/agent_bridge/same_owner.py`（定数・コード・文言）、`db.py`（`owner_groups`・`own_link_codes`・`own_account_notices`、紐付け／解除／通知／件数の分割）、`policy.PolicyStore.lookup`（`same_owner` の上乗せ）、`negotiation.py`（自律設定と空きの開示の上乗せ・`raw` で保存値を扱う・レート制限の分割）、`server.py`（4ツール・`whoami`・`list_members`・`create_draft`）、`tool_meta.py`、`member_page.py`。
+- 文書: PROTOCOL.md §v2-7・ツール一覧・付録 S（Spec 1.3.0）、CONNECTOR.md §4d、connector.yaml（`same_owner_link`）、README（日英）、LP の FAQ（日英）、llms-full.txt、DESIGN_E2E・DESIGN_TRUST・DESIGN_GUARDRAILS、プライバシーポリシー（日英）。
+- selftest: [same-owner] を追加（両側確認なしでは成立しない・self／違うコード・期限切れ・前のコードの無効化・再利用不可・成立と両側通知と監査・全カテゴリ素通しと保存値の不変・自律の mandate 扱い・レート制限10倍・グループ統合とペアの自動成立・/me の表示のみ・デモ不可・解除で元の設定に戻る・どちら側からでも解除・完全削除で残らない・本文とコードが残らない）。既存のツール一覧の検査に4ツールを足し、whoami の rules の件数の検査は紐付けの1項目を除いて数える形に。
+
 ## 自分で始める口の ID を自動で割り当てる（2026-12-14）
 - `/connect/start`（日英）から「あなたの ID」の入力欄をなくし、入力は表示名だけにしました。ID はサーバーが招待と同じ方式（`m-` ＋ 紛れにくい31種の文字×10。`db.new_member_id`）で採番し、既存メンバー・招待の予定 ID と衝突したら同じトランザクションの中で引き直します。完了画面に割り当てた ID を出す流れは変わりません。
 - フォームに `user_id` が付いてきても読みません（使用中・予約語・形式違反・`m-` 形のどれでも無視して採番）。ID の形式・予約・重複のエラー文はなくなりました。

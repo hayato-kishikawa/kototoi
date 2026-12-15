@@ -325,6 +325,37 @@ CREATE TABLE IF NOT EXISTS page_views (
     PRIMARY KEY (day, path, kind)
 );
 """  # v33: 保留中（相手がまだ登録していない）の登録は1人20件まで
+# same-owner（Spec 1.3.0）: 自分のアカウント同士の紐付け。持ち主グループ（同じ group_id の行どうしが同じ持ち主）。
+# 1人だけのグループは作らない（紐付けが1組も無いアカウントは行を持たない）。開示ポリシー・自律設定は書き換えず、
+# 判定の時点でグループを見て上から重ねる（解除すると紐付け前の設定がそのまま効く）
+SAME_OWNER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS owner_groups (
+    member     TEXT PRIMARY KEY REFERENCES users(name),
+    group_id   TEXT NOT NULL,
+    joined_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_owner_groups_group ON owner_groups(group_id);
+-- 紐付けコード（10分・1回限り）。コードの平文は保存しない（ハッシュだけ）
+CREATE TABLE IF NOT EXISTS own_link_codes (
+    code_sha256  TEXT PRIMARY KEY,
+    issuer       TEXT NOT NULL REFERENCES users(name),
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    used_at      TEXT,
+    used_by      TEXT
+);
+-- 紐付け・解除の通知（関係するすべてのアカウントに1行ずつ）。whoami / list_own_accounts で一度届けたら seen_at を入れる。30日で削除
+CREATE TABLE IF NOT EXISTS own_account_notices (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user        TEXT NOT NULL REFERENCES users(name),
+    event       TEXT NOT NULL CHECK (event IN ('linked', 'unlinked')),
+    peer        TEXT NOT NULL,              -- 紐付いた／外れた相手の ID（相手が削除されても残すので FK にしない）
+    actor       TEXT NOT NULL,              -- 操作したアカウントの ID
+    created_at  TEXT NOT NULL,
+    seen_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_own_notices_user ON own_account_notices(user);
+"""
 INVITE_REQUEST_RETENTION_DAYS = 30
 CONNECT_CLAIM_TTL = 1800  # v18: 引き換えコードの有効時間（秒）＝30分
 OAUTH_PENDING_TTL = 600  # 同意画面の有効時間（秒）
@@ -424,6 +455,7 @@ class Store:
             self._conn.executescript(V35_SCHEMA)
             self._conn.executescript(V43_SCHEMA)
             self._conn.executescript(V77_SCHEMA)
+            self._conn.executescript(SAME_OWNER_SCHEMA)
             self._conn.executescript(demo_mod.SCHEMA)  # お試し相手（デモ）のレート制限と集計
             self._migrate_v11(tables)
             existing = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
@@ -523,6 +555,12 @@ class Store:
                 "UPDATE invites SET used_ip=NULL WHERE used_ip IS NOT NULL AND used_at < ?", (cutoff,)
             ).rowcount
             self._conn.execute("DELETE FROM owner_sessions WHERE expires_at <= ?", (now_iso(),))
+            # same-owner: 紐付けの通知は30日、紐付けコードは期限から1日で消す
+            self._conn.execute("DELETE FROM own_account_notices WHERE created_at < ?", (cutoff,))
+            self._conn.execute(
+                "DELETE FROM own_link_codes WHERE expires_at <= ?",
+                ((datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds"),),
+            )
             # v34: 期限（認可コードの有効期限）を過ぎてもトークンが発行されなかった保留は、招待を未使用に戻す
             for r in self._conn.execute(
                 "SELECT * FROM member_invites WHERE used_at IS NULL AND reserved_until IS NOT NULL "
@@ -1456,6 +1494,8 @@ class Store:
                 self._conn.execute("DELETE FROM connections WHERE user_a=? OR user_b=?", (name, name))
                 self._conn.execute("DELETE FROM contact_requests WHERE owner=? OR target=?", (name, name))  # v33
                 self._cancel_negotiations_locked(name, None, "counterparty_gone")  # v43
+                self._leave_group_locked(name, actor, ts, "member_disabled")  # same-owner: 持ち主グループから外す
+                self._conn.execute("DELETE FROM own_link_codes WHERE issuer=? AND used_at IS NULL", (name,))
                 inv = self._conn.execute(
                     "UPDATE member_invites SET revoked_at=?, revoked_by=? WHERE inviter=? "
                     "AND used_at IS NULL AND revoked_at IS NULL",
@@ -1685,7 +1725,11 @@ class Store:
                 "user_id": u,
                 "display_name": names[u],
                 "label": labels.get(u),
-                "via": "mutual" if by == "mutual" else ("invite" if str(by).startswith("invite:") else "operator"),
+                "via": "mutual"
+                if by == "mutual"
+                else "same_owner"  # same-owner: 自分のアカウント同士の紐付けで成立したペア
+                if by == "same_owner"
+                else ("invite" if str(by).startswith("invite:") else "operator"),
             }
             for u, by in sorted(conns.items())
             if u in names
@@ -1841,6 +1885,10 @@ class Store:
                 ex("DELETE FROM member_invites WHERE inviter=?", (name,))
                 ex("DELETE FROM invites WHERE user=?", (name,))
                 ex("DELETE FROM demo_usage WHERE user=?", (name,))  # お試し相手の1日の送信数
+                # same-owner: 持ち主グループから外し（残った側には通知）、本人の紐付けコードと通知を消す
+                self._leave_group_locked(name, actor, now_iso(), "member_deleted")
+                ex("DELETE FROM own_account_notices WHERE user=?", (name,))
+                ex("DELETE FROM own_link_codes WHERE issuer=? OR used_by=?", (name, name))
                 ex("DELETE FROM meta WHERE key=? AND value=?", (demo_mod.META_KEY, name))  # デモメンバー自身を消すとき
                 # v34: 保留中（未確定）の招待がこのメンバーを指していたら、招待を未使用に戻す
                 ex(
@@ -1880,6 +1928,9 @@ class Store:
             "member_invites(label/ip)": "SELECT COUNT(*) FROM member_invites WHERE new_user=? AND (label<>'（削除済み）' OR used_ip IS NOT NULL)",
             "invites": "SELECT COUNT(*) FROM invites WHERE user=?",
             "demo_usage": "SELECT COUNT(*) FROM demo_usage WHERE user=?",
+            "owner_groups": "SELECT COUNT(*) FROM owner_groups WHERE member=?",
+            "own_link_codes": "SELECT COUNT(*) FROM own_link_codes WHERE issuer=?1 OR used_by=?1",
+            "own_account_notices": "SELECT COUNT(*) FROM own_account_notices WHERE user=?",
         }
         with self._lock:
             return {k: self._conn.execute(sql, (name,)).fetchone()[0] for k, sql in q.items()}
@@ -2084,6 +2135,235 @@ class Store:
         return {"demo": demo, "display_name": u["display_name"], "invite_id": r["id"]}, "ok"
 
     # ---- v5: 公開鍵 ------------------------------------------------------------------
+    # ---- same-owner（Spec 1.3.0）: 自分のアカウント同士の紐付け ------------------------------------------
+    def _group_of_locked(self, user: str) -> str | None:
+        r = self._conn.execute("SELECT group_id FROM owner_groups WHERE member=?", (user,)).fetchone()
+        return r["group_id"] if r else None
+
+    def _group_members_locked(self, gid: str | None) -> list[str]:
+        if gid is None:
+            return []
+        return [
+            r["member"]
+            for r in self._conn.execute(
+                "SELECT member FROM owner_groups WHERE group_id=? ORDER BY joined_at, member", (gid,)
+            )
+        ]
+
+    def _same_owner_locked(self, a: str, b: str) -> bool:
+        if not a or not b or a == b:
+            return False
+        r = self._conn.execute(
+            "SELECT 1 FROM owner_groups x JOIN owner_groups y ON x.group_id=y.group_id WHERE x.member=? AND y.member=?",
+            (a, b),
+        ).fetchone()
+        return r is not None
+
+    def same_owner(self, a: str, b: str) -> bool:
+        """a と b が同じ持ち主グループ（紐付け済みの自分のアカウント同士）か。自分自身は False。"""
+        with self._lock:
+            return self._same_owner_locked(a, b)
+
+    def own_accounts(self, user: str) -> list[str]:
+        """user と同じ持ち主グループのほかのアカウント（紐付けた順）。紐付けが無ければ空。"""
+        with self._lock:
+            return [m for m in self._group_members_locked(self._group_of_locked(user)) if m != user]
+
+    def issue_own_link_code(self, issuer: str, code_sha256: str, ttl: int) -> str:
+        """紐付けコードを発行する（コードのハッシュだけを保存）。同じ人の未使用のコードは消す（有効なのは最新の1つだけ）。戻り値は期限。"""
+        from datetime import timedelta
+
+        now = datetime.now(UTC)
+        exp = (now + timedelta(seconds=ttl)).isoformat(timespec="seconds")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM own_link_codes WHERE issuer=? AND used_at IS NULL", (issuer,))
+                self._conn.execute(
+                    "INSERT INTO own_link_codes(code_sha256, issuer, created_at, expires_at) VALUES (?,?,?,?)",
+                    (code_sha256, issuer, now.isoformat(timespec="seconds"), exp),
+                )
+                self._audit_locked(issuer, "own_link_code_issued", None, ttl_seconds=ttl)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return exp
+
+    def _notice_locked(self, user: str, event: str, peer: str, actor: str, ts: str) -> None:
+        self._conn.execute(
+            "INSERT INTO own_account_notices(user, event, peer, actor, created_at) VALUES (?,?,?,?,?)",
+            (user, event, peer, actor, ts),
+        )
+
+    def confirm_own_link(self, me: str, code_sha256: str, max_group: int) -> tuple[dict | None, str]:
+        """紐付けコードを入力して紐付けを成立させる（両側確認の2段目）。1つのトランザクションで:
+        コードを使用済みにする → 2人の持ち主グループを統合する → 統合後のグループで未ペアの組にペアを作る → 両側に通知 → 監査。
+        戻り値 (結果, reason)。reason: ok / invalid / expired / used / self / demo / unavailable / already / group_full。
+        失敗したときは何も変えない（使用済みにもしない。ただし期限切れ・使用済みのコードはそのまま）。"""
+        ts = now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+
+                def fail(reason: str):
+                    self._audit_locked(me, "own_link_rejected", None, reason=reason)
+                    self._conn.execute("COMMIT")
+                    return None, reason
+
+                r = self._conn.execute("SELECT * FROM own_link_codes WHERE code_sha256=?", (code_sha256,)).fetchone()
+                if r is None:
+                    return fail("invalid")
+                if r["used_at"]:
+                    return fail("used")
+                if r["expires_at"] <= ts:
+                    return fail("expired")
+                issuer = r["issuer"]
+                if issuer == me:
+                    return fail("self")
+                if self._is_demo_locked(me) or self._is_demo_locked(issuer):
+                    return fail("demo")
+                if not self._conn.execute(
+                    "SELECT 1 FROM users WHERE name=? AND disabled_at IS NULL", (issuer,)
+                ).fetchone():
+                    return fail("unavailable")
+                if self._same_owner_locked(me, issuer):
+                    return fail("already")
+                gi, gm = self._group_of_locked(issuer), self._group_of_locked(me)
+                side_i = self._group_members_locked(gi) or [issuer]
+                side_m = self._group_members_locked(gm) or [me]
+                if len(side_i) + len(side_m) > max_group:
+                    return fail("group_full")
+                self._conn.execute(
+                    "UPDATE own_link_codes SET used_at=?, used_by=? WHERE code_sha256=?", (ts, me, code_sha256)
+                )
+                gid = gi or gm or ("og-" + new_member_id()[2:])
+                for u in side_i + side_m:
+                    self._conn.execute(
+                        "INSERT INTO owner_groups(member, group_id, joined_at) VALUES (?,?,?) "
+                        "ON CONFLICT(member) DO UPDATE SET group_id=excluded.group_id",
+                        (u, gid, ts),
+                    )
+                members = self._group_members_locked(gid)
+                paired = []
+                for i, a in enumerate(members):
+                    for b in members[i + 1 :]:
+                        ua, ub = self._pair(a, b)
+                        n = self._conn.execute(
+                            "INSERT OR IGNORE INTO connections(user_a, user_b, created_at, created_by) VALUES (?,?,?,?)",
+                            (ua, ub, ts, "same_owner"),
+                        ).rowcount
+                        if n:
+                            paired.append([ua, ub])
+                            self._audit_locked("same_owner", "connection_allowed", None, pair=[ua, ub], changed=True)
+                for a in side_i:  # 新しく同じ持ち主になった組（統合前の両側の組み合わせ）だけを、両側に通知する
+                    for b in side_m:
+                        self._notice_locked(a, "linked", b, me, ts)
+                        self._notice_locked(b, "linked", a, me, ts)
+                self._audit_locked(
+                    me,
+                    "own_account_linked",
+                    None,
+                    issuer=issuer,
+                    confirmer=me,
+                    group_size=len(members),
+                    pairs_created=len(paired),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return {
+            "issuer": issuer,
+            "own_accounts": [u for u in members if u != me],
+            "pairs_created": paired,
+            "group_size": len(members),
+        }, "ok"
+
+    def _leave_group_locked(self, target: str, actor: str, ts: str, reason: str) -> list[str]:
+        """target を持ち主グループから外す（ロックとトランザクションの中で使う）。残りが1人になったらその行も消す。
+        外れた側と残った側の両方に通知し、監査に残す。ペアはそのまま（つながりの解除は disconnect で別に行う）。
+        進行中の交渉は、紐付けで mandate 扱いだった分が外れるので、自律設定の狭める変更と同じ扱いで見直す。戻り値は残った側。"""
+        gid = self._group_of_locked(target)
+        if gid is None:
+            return []
+        rest = [m for m in self._group_members_locked(gid) if m != target]
+        self._conn.execute("DELETE FROM owner_groups WHERE member=?", (target,))
+        if len(rest) == 1:
+            self._conn.execute("DELETE FROM owner_groups WHERE member=?", (rest[0],))
+        for o in rest:
+            self._notice_locked(target, "unlinked", o, actor, ts)
+            self._notice_locked(o, "unlinked", target, actor, ts)
+        self._audit_locked(actor, "own_account_unlinked", None, member=target, remaining=len(rest), reason=reason)
+        neg = getattr(self, "_negotiations", None)
+        if neg is not None:
+            for o in rest:
+                neg._apply_narrowing_locked(target, o)
+                neg._apply_narrowing_locked(o, target)
+        return rest
+
+    def unlink_own_account(self, me: str, target: str) -> tuple[list[str] | None, str]:
+        """紐付けの解除（どちら側からでも即時）。target は自分自身（自分がグループから抜ける）か、同じグループのほかのアカウント。
+        戻り値 (残った側, reason)。reason: ok / not_linked（自分が紐付いていない・target が同じグループにいない）。"""
+        ts = now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if target != me and not self._same_owner_locked(me, target):
+                    self._audit_locked(me, "own_unlink_rejected", None, reason="not_linked")
+                    self._conn.execute("COMMIT")
+                    return None, "not_linked"
+                if self._group_of_locked(target) is None:
+                    self._audit_locked(me, "own_unlink_rejected", None, reason="not_linked")
+                    self._conn.execute("COMMIT")
+                    return None, "not_linked"
+                rest = self._leave_group_locked(target, me, ts, "self_unlink")
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return rest, "ok"
+
+    def own_account_notices(self, user: str, mark_seen: bool = True, include_seen: bool = False) -> list[dict]:
+        """紐付け・解除の通知。既定はまだ届けていないものだけを返し、届けた印（seen_at）を付ける。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, event, peer, actor, created_at, seen_at FROM own_account_notices WHERE user=?"
+                + ("" if include_seen else " AND seen_at IS NULL")
+                + " ORDER BY id",
+                (user,),
+            ).fetchall()
+            if mark_seen and rows:
+                self._conn.execute(
+                    "UPDATE own_account_notices SET seen_at=? WHERE user=? AND seen_at IS NULL", (now_iso(), user)
+                )
+        return [
+            {
+                "event": r["event"],
+                "account": r["peer"],
+                "by": "you" if r["actor"] == user else r["actor"],
+                "at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def _count_negotiations_split_locked(self, user: str, since_iso: str, active_sql: str) -> dict:
+        """same-owner: 交渉のレート制限用。同じ持ち主グループ内の交渉と、それ以外を分けて数える（ロックの中で使う）。"""
+        own = set(self._group_members_locked(self._group_of_locked(user))) - {user}
+        out = {"active": [0, 0], "today": [0, 0]}  # [グループ外, グループ内]
+        for r in self._conn.execute(
+            f"SELECT initiator, responder, state FROM negotiations WHERE (initiator=?1 OR responder=?1) AND state IN {active_sql} "
+            "AND NOT (state='awaiting_owner' AND responder=?1)",
+            (user,),
+        ):
+            peer = r["responder"] if r["initiator"] == user else r["initiator"]
+            out["active"][peer in own] += 1
+        for r in self._conn.execute(
+            "SELECT responder FROM negotiations WHERE initiator=? AND created_at >= ?", (user, since_iso)
+        ):
+            out["today"][r["responder"] in own] += 1
+        return out
+
     def register_key(self, user: str, public_key_b64: str, fingerprint: str, replace: bool) -> dict:
         ts = now_iso()
         with self._lock:

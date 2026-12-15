@@ -6,5 +6,5 @@
 selftest は、この値と文書の表示・connector.yaml・配信時のヘッダーが一致することを確かめる。
 """
 
-SPEC_VERSION = "1.2.0"
+SPEC_VERSION = "1.3.0"
 SPEC_HEADER = "X-Spec-Version"  # /connector/ の配信物に付ける応答ヘッダー（表示のための付記。振る舞いは変えない）

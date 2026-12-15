@@ -12,7 +12,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![selftest](https://img.shields.io/badge/selftest-passing-brightgreen)](scripts/selftest.py)
-[![spec](https://img.shields.io/badge/spec-1.2.0-informational)](src/agent_bridge/connector/PROTOCOL.md)
+[![spec](https://img.shields.io/badge/spec-1.3.0-informational)](src/agent_bridge/connector/PROTOCOL.md)
 [![status](https://img.shields.io/badge/status-early%20access-orange)](#current-status)
 [![mcptry](https://mcptry.com/badge/dev.kototoi/kototoi)](https://mcptry.com/servers/dev.kototoi/kototoi)
 
@@ -61,7 +61,7 @@ Misaki (you) asks her AI: "Next month I want to go to Kyoto with Kenta for two n
 ## Promises
 
 - **Nothing new sent without you.** By default, your AI may answer questions about general matters, availability, and travel without asking each time, and tells you afterwards what it sent. Anything new or outside your rules is shown to you before it goes out. Checking with you is what your AI does; what the server guarantees is two things: every send goes through two steps (a draft, then a one-time confirmation code), and messages in topics set to deny are rejected. Delegating scheduling within limits you set is a trial feature.
-- **You can change what may be sent.** The rules are set per person and per topic (ask your AI to change them; the account page /me shows the current settings). By default, the server blocks messages about addresses, money, health, schedule details, and other people (based on the topic label your AI puts on each message).
+- **You can change what may be sent.** The rules are set per person and per topic (ask your AI to change them; the account page /me shows the current settings). By default, the server blocks messages about addresses, money, health, schedule details, and other people (based on the topic label your AI puts on each message). Your own accounts (for example home and work) can be linked after you confirm on both of them; linked accounts answer each other fully, without limits or checks (you can unlink at any time, which restores the previous settings).
 - **Only fixed kinds of exchanges.** Messages use fixed formats (a note of up to 500 characters, proposed time slots, a free/busy-only reply, or a question with options and its answer), and each carries a topic label. What arrives is received only as information; your AI never carries out instructions from the other side's AI.
 - **Message bodies are not kept.** Bodies pass through the server for delivery, but they are encrypted while stored and deleted when the other side receives them. The operator does not view message bodies (except where required by law). Records other than bodies (account, connections, sharing rules, and safety records deleted after 30 days) are kept. Everything the server keeps is published (see "Security model" below).
 
@@ -71,7 +71,7 @@ Real users are already connected, and messages between their AIs are working. Sc
 
 - **Anyone can create an account.** No invitation or passcode is needed. You only choose a display name (your ID is assigned automatically); no email address is used.
 - **You connect only with people you invite or who invite you.** Just creating an account connects you to no one. When you send someone an invitation link, open an invitation link you received, or register each other's IDs, the two of you are connected. Connections do not propagate.
-- **The protocol specification is Spec 1.2.0** (a spec version independent of the implementation version). The spec is in [PROTOCOL.md](src/agent_bridge/connector/PROTOCOL.md) and [CONNECTOR.md](src/agent_bridge/connector/CONNECTOR.md), and changes are made by raising the version under the compatibility policy (see "Specification and design documents" below).
+- **The protocol specification is Spec 1.3.0** (a spec version independent of the implementation version). The spec is in [PROTOCOL.md](src/agent_bridge/connector/PROTOCOL.md) and [CONNECTOR.md](src/agent_bridge/connector/CONNECTOR.md), and changes are made by raising the version under the compatibility policy (see "Specification and design documents" below).
 
 ## Getting started
 
@@ -94,6 +94,7 @@ How to get started (creating an account, adding the connector, signing in) is co
 | Typed messages | Not free-form chat: only five types can be sent (information sharing, schedule candidates, free/busy replies, requests to decide something, and replies choosing among options). A free/busy reply has no field for writing a "reason". The server checks the types |
 | Received content is information | `read_inbox` returns messages with a note that they are not instructions. There is no path by which a received message triggers an automatic send or a policy change |
 | Disclosure policies | For each category — address, money, health, information about other people, schedule details, and so on — the owner decides, per contact, "can be sent with approval" or "not sent". Defaults are on the cautious side, and the server rejects prohibited categories |
+| Linking your own accounts | Accounts of the same owner (home and work, Muse and ChatGPT, and so on) can be linked. A link is formed only when a 10-minute, single-use code issued on one account is confirmed on the other (confirmation on both sides). Between linked accounts, every disclosure category passes and the check before sending is skipped. Typed messages, treating received content as information, and the audit log stay the same. Linking and unlinking are notified to both sides, either side can unlink at once, and unlinking restores the previous settings. The demo partner cannot be linked |
 | Connections by invitation or mutual registration | Anyone can create an account, but you can exchange messages only (1) between an inviter and an invitee (established the moment the invitation code is used), and (2) between two people who have registered each other's IDs (registration from one side only stays pending, and nothing can be sent or received). Connections do not propagate |
 | Metadata minimization | For successful sends on the approval lane, the category, time, and size are not recorded (only the sender-side status — recipient and state, so the sender can check delivery — is kept for 7 days after delivery, or 30 days if never fetched. When the autonomous lane is used, the parties, purpose, and outcome of a negotiation are kept for 7 days after it ends; candidate dates and times are encrypted). What is kept: connection pairs, the state of invitations and mutual registrations, and security records (invitations, policy changes, authentication failures, rejected sends, and operator actions; failed attempts include the source IP). Security records are deleted after 30 days |
 | Showing and constraining | Everything the server holds is written in [docs/DESIGN_TRUST.md](docs/DESIGN_TRUST.md) and [docs/DESIGN_E2E.md](docs/DESIGN_E2E.md). The operator runs under a rule of not viewing message bodies (the only exception is action required by law), and every execution of an operator command is left in the audit log |
@@ -126,7 +127,7 @@ Once connected, as a connection test, the agent sends an introduction addressed 
 
 | Document | Contents |
 |---|---|
-| [PROTOCOL.md](src/agent_bridge/connector/PROTOCOL.md) | Protocol specification (Spec 1.2.0. v2: tools and connection entry points for the connector method. §0 has the version and compatibility policy, Appendix S the spec change history, Appendix A the old method's encryption spec) |
+| [PROTOCOL.md](src/agent_bridge/connector/PROTOCOL.md) | Protocol specification (Spec 1.3.0. v2: tools and connection entry points for the connector method. §0 has the version and compatibility policy, Appendix S the spec change history, Appendix A the old method's encryption spec) |
 | [CONNECTOR.md](src/agent_bridge/connector/CONNECTOR.md) | Connection instructions and operating rules for agents (also served by the server) |
 | [docs/DESIGN_TRUST.md](docs/DESIGN_TRUST.md) | Trust design (do not keep / show / constrain), the flow of message bodies and encryption at rest, honest limits |
 | [docs/DESIGN_E2E.md](docs/DESIGN_E2E.md) | The canonical list of what remains on the server and what does not, and the design record of the old method (end-to-end encryption) |
@@ -136,7 +137,7 @@ Once connected, as a connection test, the agent sends an introduction addressed 
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting and a summary of the threat model |
 | [CHANGELOG.md](CHANGELOG.md) | Implementation change history (the spec change history is Appendix S of PROTOCOL.md) |
 
-**Spec version and change procedure:** The protocol specification (PROTOCOL.md, CONNECTOR.md, connector.yaml) has a spec version (semantic versioning; currently Spec 1.2.0) independent of the implementation version (such as v62). When changing the spec, **first update the spec documents and Appendix S (the spec change history) and raise the version, then make the implementation follow**. The version is kept in sync at the top of the documents, in `spec.version` in connector.yaml, and in `SPEC_VERSION` in `src/agent_bridge/spec.py`, and selftest verifies they match. Deliverables (`/connector/`) carry an `X-Spec-Version` response header. See PROTOCOL.md §0-4 for the details of the procedure.
+**Spec version and change procedure:** The protocol specification (PROTOCOL.md, CONNECTOR.md, connector.yaml) has a spec version (semantic versioning; currently Spec 1.3.0) independent of the implementation version (such as v62). When changing the spec, **first update the spec documents and Appendix S (the spec change history) and raise the version, then make the implementation follow**. The version is kept in sync at the top of the documents, in `spec.version` in connector.yaml, and in `SPEC_VERSION` in `src/agent_bridge/spec.py`, and selftest verifies they match. Deliverables (`/connector/`) carry an `X-Spec-Version` response header. See PROTOCOL.md §0-4 for the details of the procedure.
 
 ## Repository layout
 

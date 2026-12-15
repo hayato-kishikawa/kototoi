@@ -162,9 +162,13 @@ class PolicyStore:
         return table.get(category, conf.get("default", {}).get(category, fallback))
 
     def lookup(self, owner: str, recipient: str, category: str) -> tuple[Rule, str]:
-        """(rule, source)。source: recipient=本人の相手別設定 / default=本人の default / template=初期値テンプレート"""
+        """(rule, source)。source: recipient=本人の相手別設定 / default=本人の default / template=初期値テンプレート /
+        same_owner=紐付けた自分のアカウント宛て（Spec 1.3.0。全カテゴリ approve。保存してある設定は書き換えずに上から重ねるので、
+        解除するとその設定がそのまま効く）"""
         if category not in ALL_CATEGORIES:
             return "deny", "unknown_category"
+        if self.store is not None and recipient != "*" and self.store.same_owner(owner, recipient):
+            return "approve", "same_owner"
         if self.store is not None:
             rows = self.store.policy_rows(owner)
             r = rows.get(recipient, {}).get(category) if recipient != "*" else None
@@ -204,11 +208,13 @@ class PolicyStore:
             "note": (
                 "effective is the rule actually applied. During the pilot, auto is treated as approve (approve = sending that "
                 "category is allowed, by default or by the owner). deny means sending is forbidden. "
-                "source: recipient = your per-person setting / default = your default / template = the initial template. "
+                "source: recipient = your per-person setting / default = your default / template = the initial template / "
+                "same_owner = another account of yours linked as the same owner (every category passes; unlinking restores the stored setting). "
                 "Changes are made with set_policy (your own policy only)."
                 if lang == "en"
                 else "effective が実際の扱い。パイロット中は auto も approve 扱い（approve＝持ち主がそのカテゴリの送信を承認済み）。deny は送信禁止。"
-                "source: recipient=あなたの相手別設定 / default=あなたの既定 / template=初期値テンプレート。"
+                "source: recipient=あなたの相手別設定 / default=あなたの既定 / template=初期値テンプレート / "
+                "same_owner=紐付けたあなた自身のアカウント宛て（全カテゴリ素通し。解除すると元の設定に戻る）。"
                 "変更は set_policy（あなた自身のポリシーだけ）で行う。"
             ),
             "default": default,

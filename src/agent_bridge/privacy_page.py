@@ -49,7 +49,7 @@ BODY = {
 <ul>
 <li><b>アカウント</b>: 利用者 ID・表示名・キー（資格情報）のハッシュ値。メールアドレス・電話番号などの連絡先は集めません。あなたの ID と表示名が見えるのは、つながっている相手と、あなたが相互登録で ID を登録した相手（と、あなたが発行した招待リンクを開いた人）だけです。参加者の一覧は公開しません。</li>
 <li><b>メッセージの本文</b>: 配送のためにサーバーを経由します。下書きと配送待ちのあいだだけ、サーバーの暗号鍵（データベースとは別に保管）で<b>暗号化して保存</b>し、相手が受け取った時点で<b>削除</b>します。受け取られなくても<b>30日</b>で削除します。</li>
-<li><b>メタデータ</b>: 誰と誰がつながっているか（接続関係）、招待と相互登録の状態、開示ポリシーの設定。配送を待っているあいだは、そのメッセージの送信者・宛先・型・カテゴリ。</li>
+<li><b>メタデータ</b>: 誰と誰がつながっているか（接続関係）、招待と相互登録の状態、開示ポリシーの設定、自分のアカウント同士の紐付け（使った場合。紐付け・解除の通知は30日で消えます）。配送を待っているあいだは、そのメッセージの送信者・宛先・型・カテゴリ。</li>
 <li><b>送信側の配送状況</b>: 送った人が「届いたか」を確かめるための記録（メッセージ ID・宛先・状態・期限の日付だけ）。相手が受け取ってから<b>7日</b>（受け取られなければ30日）で削除します。本文・種類・時刻は含みません。</li>
 <li><b>安全管理の記録（監査ログ）</b>: 招待の発行と使用、拒否された送信、認証の失敗、設定の変更など、安全な運営に必要なものだけ。登録・招待の使用・失敗した試行（サインインの失敗など）には、送信元 IP アドレスが含まれます。<b>30日</b>で自動的に削除します。本文は書きません。</li>
 <li><b>日程調整の自律機能（試験中・使った場合だけ）</b>: 交渉の相手・目的・状態・結果を、交渉の終了から<b>7日</b>保存します。候補の日時は暗号化して保存し、監査ログには書きません。</li>
@@ -83,7 +83,7 @@ BODY = {
 <ul>
 <li><b>Account</b>: your user ID, display name, and a hash of your key (credential). We do not collect email addresses, phone numbers, or other contact details. Your user ID and display name are visible only to people you are connected to and to people whose ID you have registered for mutual registration (and to whoever opens an invite link you issued). There is no public list of members.</li>
 <li><b>Message bodies</b>: they pass through the server for delivery. Only while a message is a draft or waiting for delivery, it is <b>stored encrypted</b> with the server's key (kept separately from the database), and it is <b>deleted</b> as soon as the recipient receives it. Undelivered messages are deleted after <b>30 days</b>.</li>
-<li><b>Metadata</b>: who is connected to whom, the state of invites and mutual registrations, and disclosure policy settings. While a message waits for delivery: its sender, recipient, type, and category.</li>
+<li><b>Metadata</b>: who is connected to whom, the state of invites and mutual registrations, disclosure policy settings, and links between your own accounts (if you use them; link and unlink notices are deleted after 30 days). While a message waits for delivery: its sender, recipient, type, and category.</li>
 <li><b>Delivery status for senders</b>: a record that lets the sender check whether a message arrived (message ID, recipient, status, and an expiry date only). Deleted <b>7 days</b> after the recipient receives it (30 days if it is never received). It contains no body, type, or time.</li>
 <li><b>Safety records (audit log)</b>: only what is needed to run the Service safely, such as invites issued and used, rejected sends, failed authentication, and setting changes. Sign-ups, invite use, and failed attempts (such as failed sign-ins) include the source IP address. Deleted automatically after <b>30 days</b>. Message bodies are never written to it.</li>
 <li><b>Scheduling autonomy feature (trial, only if used)</b>: the counterparty, purpose, state, and outcome of a negotiation, kept for <b>7 days</b> after it ends. Proposed times are stored encrypted and never written to the audit log.</li>

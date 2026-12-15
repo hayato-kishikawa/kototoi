@@ -19,8 +19,9 @@
 |---|---|---|
 | 参加者 | user_id、表示名、役割、トークンのハッシュ | `users`（トークンの平文は `config/users.json`、権限 600） |
 | 公開鍵 | user_id ⇔ X25519 公開鍵・指紋（確認コード）・登録日時・失効日時 | `user_keys` |
-| 接続ペア（v6） | 送受信を許可されたペア・成立日時・成立のきっかけ（招待番号／相互登録（v33）／運営者） | `connections` |
+| 接続ペア（v6） | 送受信を許可されたペア・成立日時・成立のきっかけ（招待番号／相互登録（v33）／自分のアカウントの紐付け（Spec 1.3.0）／運営者） | `connections` |
 | 相互登録（v33） | 登録した人・登録された相手・**呼び名（登録した人がその相手を呼ぶ名前。登録した本人にだけ見せる）**・登録日時。片側だけなら保留。成立後も呼び名のために残る。**取り消し・解除・どちらかのアカウントの削除で消える** | `contact_requests` |
+| 自分のアカウント同士の紐付け（Spec 1.3.0） | 持ち主グループ（アカウントの ID・グループの ID・紐付けた日時。**解除・無効化・アカウントの削除で消える**）。紐付けコードは**ハッシュだけ**（発行者・期限・使用日時と使った人。**期限から1日で削除**）。紐付け・解除の通知（相手の ID・操作したアカウント・日時・既読。**30日で削除**）。紐付けたアカウント同士の開示ポリシー・自律設定は書き換えず、判定の時点で上から重ねる | `owner_groups` `own_link_codes` `own_account_notices` |
 | 開示ポリシー（v8） | メンバーごとの既定と相手別のカテゴリ設定（auto/approve/deny）・更新日時・更新した人 | `member_policies` |
 | 招待（v7） | 発行者・**呼び名（ラベル。発行者がその相手を呼ぶ名前）**・期限・状態（未使用／保留（v34: OAuth の同意済み・トークン発行待ち。認可コードのハッシュと保留の期限を最長5分持つ）／使用済み／取り消し／期限切れ）・使用日時・交換後の user_id・コードのハッシュ。使用元 IP は**30日で消去**（v22） | `member_invites` |
 | メンバー（v7） | 招待した人・作られた経緯（招待／自分で始めた（v33））・表示名（本人が名乗ったもの。管理画面で変更できる）・無効化日時。自分で始めた人の ID は、2026-12-14 からはサーバーが招待と同じ形で採番したもの（それより前は本人が決めたもの）。メールアドレスなどの連絡先は持たない | `users` |
@@ -147,6 +148,7 @@ v33 からは、メンバー本人が管理画面（`/me`）から同じ範囲�
   - 招待と接続: `invite_created` / `invite_redeemed`（使用元 IP つき）/ `invite_revoked` / `invite_revoke_failed` / `invite_create_rejected` / `member_created` / `connection_allowed` / `connection_denied` / `member_disabled`
   - 完全削除: `member_deleted`（実行した事実と対象の ID だけ。削除した内容・件数・表示名は残さない。v27。本人が管理画面から削除したときは実行者が `self:<ID>`）
   - 自分で始める（v33）: `member_self_signup`（作成した事実・ID・送信元 IP だけ。表示名は書かない）/ `member_self_signup_rejected`（ハニーポット・送信元ごとの上限（理由 `rate`、v63: 24時間の上限 `daily`・サーバー全体の上限 `busy`）・合言葉の不一致（v39: 理由 `signup_code`。入力値も正解も書かない）で作らなかった送信。理由と送信元 IP だけ）
+  - 自分のアカウント同士の紐付け（Spec 1.3.0）: `own_link_code_issued`（コードを発行した事実と有効時間だけ。コードは書かない）/ `own_account_linked`（発行したアカウント・確認したアカウント・統合後のグループの大きさ・新しく作ったペアの数。ペアは `connection_allowed` にも残る）/ `own_link_rejected`（理由だけ: invalid・expired・used・self・demo・unavailable・already・group_full・rate）/ `own_account_unlinked`（外れたアカウント・残りの数・理由 self_unlink・member_disabled・member_deleted）/ `own_unlink_rejected`（理由 not_linked）
   - 相互登録（v33）: `contact_added`（登録した人と結果 pending/connected だけ。相手の ID と呼び名は書かない。成立したときは `connection_allowed` にペアが残る）/ `contact_add_failed`（理由だけ: unavailable・limit・rate。相手の ID は書かない）/ `contact_cancelled`（取り消した事実だけ）。解除は `connection_denied`（理由 `self_disconnect`）
   - 管理画面（v33）: `member_page`（操作の種類だけ: login・logout・display_name・connect_code・disconnect・contact_add・contact_cancel・delete・delete_rejected。新しい表示名・相手の ID・呼び名は書かない）。開けなかった試行は `auth_failed`（送信元 IP つき）
   - キー: `agent_token_issued` / `agent_token_rotated` / `agent_token_revoked` / `connect_page_redeemed` / `connect_claim_issued` / `connect_claim_redeemed` / `oauth_authorized` / `oauth_consent_resubmitted`（v90: 同意済みの同意画面がもう一度送られた。同じ認可応答を返したかどうか） / `oauth_client_registered`

@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from mcp.server.mcpserver import Context
 
 from . import connector_mode as cm
+from .same_owner import SAME_OWNER_RATE_FACTOR
 
 ENV_FLAG = "BRIDGE_NEGOTIATION"  # 1 のときだけツールを出す（運営者フラグ・既定は出さない）
 # v93: v43〜v92 の許可リスト（meta の autonomy_users）は廃止。残っていれば Store の起動時に消す（db.py）
@@ -401,8 +402,11 @@ class Negotiations:
     def _audit(self, actor, event, **detail):
         self.store._audit_locked(actor, event, None, **detail)
 
-    def _availability_denied_locked(self, owner: str, recipient: str) -> bool:
-        """開示ポリシーで、この相手への availability が deny か（store のロックの中で使う。PolicyStore.lookup と同じ順で読む）。"""
+    def _availability_denied_locked(self, owner: str, recipient: str, raw: bool = False) -> bool:
+        """開示ポリシーで、この相手への availability が deny か（store のロックの中で使う。PolicyStore.lookup と同じ順で読む）。
+        raw=True は紐付け（same-owner）の上乗せを見ずに、保存してある設定だけで判定する。"""
+        if not raw and self.store._same_owner_locked(owner, recipient):
+            return False  # same-owner: 紐付けた自分のアカウント宛ては全カテゴリ素通し
         for r in (recipient, "*"):
             row = self._c.execute(
                 "SELECT rule FROM member_policies WHERE owner=? AND recipient=? AND category='availability'", (owner, r)
@@ -424,7 +428,10 @@ class Negotiations:
         return self._c.execute("SELECT 1 FROM users WHERE name=? AND disabled_at IS NULL", (u,)).fetchone() is not None
 
     # ---- 自律ポリシー（相手×目的） -------------------------------------------------------------
-    def _policy_locked(self, owner: str, recipient: str) -> dict:
+    def _policy_locked(self, owner: str, recipient: str, raw: bool = False) -> dict:
+        """相手×目的の自律設定（相手別 → 既定 → 初期値）。raw=True は紐付け（same-owner）の上乗せを見ず、保存してある設定だけを返す。"""
+        if not raw and recipient != "*" and self.store._same_owner_locked(owner, recipient):
+            return self._same_owner_policy_locked(owner)
         for r in (recipient, "*"):
             row = self._c.execute(
                 "SELECT * FROM autonomy_policies WHERE owner=? AND recipient=? AND purpose=?", (owner, r, PURPOSE)
@@ -445,9 +452,29 @@ class Negotiations:
             "source": "builtin",
         }
 
-    def get_policy(self, owner: str, recipient: str) -> dict:
+    def _same_owner_policy_locked(self, owner: str) -> dict:
+        """same-owner（Spec 1.3.0）: 紐付けた自分のアカウント宛ては mandate 済みとして扱う。保存してある設定は書き換えない
+        （上から重ねるだけ。解除すると保存してある設定がそのまま効く）。上限は最も広い形（時刻は本人の既定の設定のタイムゾーン）。"""
+        tz = self._policy_locked(owner, "*")["ceiling"].get("hours", {}).get("tz", DEFAULT_CEILING["hours"]["tz"])
+        return {
+            "autonomy": "mandate",
+            "disclosure": "L3",
+            "may_use": list(MAY_USE),
+            "ceiling": {
+                **DEFAULT_CEILING,
+                "weekdays": list(WEEKDAYS),
+                "hours": {"from": "00:00", "to": "23:59", "tz": tz},
+                "duration_min": {"min": STEP_MIN, "max": 240},
+                "modes": ["online", "in_person"],
+                "max_rounds": MAX_ROUNDS,
+                "lead_time_hours": 0,
+            },
+            "source": "same_owner",
+        }
+
+    def get_policy(self, owner: str, recipient: str, raw: bool = False) -> dict:
         with self.store._lock:
-            return self._policy_locked(owner, recipient)
+            return self._policy_locked(owner, recipient, raw=raw)
 
     def set_policy(
         self,
@@ -480,14 +507,16 @@ class Negotiations:
                     recipient == owner or not self._active_user(recipient) or not self._connected(owner, recipient)
                 ):
                     _err("not_connected", f"'{recipient}' はあなたが接続している相手ではありません")
-                before = self._policy_locked(owner, recipient)
+                # same-owner: 紐付け中の相手でも、変更は保存してある設定に対して行う（上乗せ分は保存しない。解除後に効く）
+                linked = recipient != "*" and self.store._same_owner_locked(owner, recipient)
+                before = self._policy_locked(owner, recipient, raw=True)
                 removed = 0
                 if reset:
                     removed = self._c.execute(
                         "DELETE FROM autonomy_policies WHERE owner=? AND recipient=? AND purpose=?",
                         (owner, recipient, PURPOSE),
                     ).rowcount
-                    after = self._policy_locked(owner, recipient)
+                    after = self._policy_locked(owner, recipient, raw=True)
                 else:
                     ce = dict(before["ceiling"])
                     for k, v in (ceiling or {}).items():
@@ -509,7 +538,7 @@ class Negotiations:
                     if (
                         after["autonomy"] == "mandate"
                         and recipient != "*"
-                        and self._availability_denied_locked(owner, recipient)
+                        and self._availability_denied_locked(owner, recipient, raw=True)
                     ):
                         _err(
                             "policy",
@@ -560,6 +589,12 @@ class Negotiations:
         }
         if reset:
             out["removed"] = bool(removed)
+        if linked:
+            out["same_owner"] = True
+            out["same_owner_note"] = (
+                "この相手は紐付けたあなた自身のアカウントなので、紐付けているあいだは mandate 済みとして扱います。"
+                "いまの変更は保存してある設定に対するもので、紐付けを解除したときに効きます"
+            )
         if dry_run:
             out.update(
                 {
@@ -1365,19 +1400,15 @@ class Negotiations:
                             "相手の返事を待つか、negotiate_cancel で取り下げてから始めてください",
                         )
                 # 届いただけで判断していない交渉（awaiting_owner の受け取った側）は、受け取った人の同時進行の件数に数えない
-                active = self._c.execute(
-                    f"SELECT COUNT(*) FROM negotiations WHERE (initiator=?1 OR responder=?1) AND state IN {ACTIVE_SQL} "
-                    "AND NOT (state='awaiting_owner' AND responder=?1)",
-                    (me,),
-                ).fetchone()[0]
-                today = self._c.execute(
-                    "SELECT COUNT(*) FROM negotiations WHERE initiator=? AND created_at >= ?",
-                    (me, _iso(_now() - timedelta(days=1))),
-                ).fetchone()[0]
-                if active >= MAX_ACTIVE_PER_USER or today >= MAX_STARTS_PER_DAY:
+                # same-owner: 同じ持ち主グループ内の交渉は、グループ外とは別に、通常の SAME_OWNER_RATE_FACTOR 倍の上限で数える
+                cnt = self.store._count_negotiations_split_locked(me, _iso(_now() - timedelta(days=1)), ACTIVE_SQL)
+                own = int(self.store._same_owner_locked(me, to))
+                f = SAME_OWNER_RATE_FACTOR if own else 1
+                if cnt["active"][own] >= MAX_ACTIVE_PER_USER * f or cnt["today"][own] >= MAX_STARTS_PER_DAY * f:
                     _err(
                         "limit",
-                        f"同時に進められる交渉は{MAX_ACTIVE_PER_USER}件、1日に始められるのは{MAX_STARTS_PER_DAY}件までです",
+                        f"同時に進められる交渉は{MAX_ACTIVE_PER_USER * f}件、1日に始められるのは{MAX_STARTS_PER_DAY * f}件までです"
+                        + ("（自分のアカウント同士の上限）" if own else ""),
                     )
                 terms, mrow = self._bind_mandate_locked(me, to, mandate_id)
                 if within_ceiling(terms, pol["ceiling"]):

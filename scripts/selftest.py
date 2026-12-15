@@ -192,13 +192,21 @@ class Recorder:
             raise AssertionError(name)
 
 
+OWN_TOOLS = [
+    "link_own_account",
+    "confirm_own_account",
+    "unlink_own_account",
+    "list_own_accounts",
+]  # same-owner（Spec 1.3.0）
+OWN_RULE_PREFIX = "自分のアカウント同士の紐付け"  # same-owner: whoami の rules の1項目（既存 /mcp だけ）
 NEG_RULE_PREFIXES = ("日程調整（試験中）", "交渉の返り値の budget", "交渉が届いて state=awaiting_owner")  # v94: 3項目
 
 
 def base_rules(rules: list[str]) -> list[str]:
     """v93: whoami の rules から日程調整の項目（v94 で3項目。BRIDGE_NEGOTIATION=1 のサーバーでは全員に付く）を除いたもの。
-    v92 までは許可リストのメンバーにだけ付いたため、許可リスト外の検証用メンバーの rules は常に15項目だった。"""
-    return [r_ for r_ in rules if not r_.startswith(NEG_RULE_PREFIXES)]
+    v92 までは許可リストのメンバーにだけ付いたため、許可リスト外の検証用メンバーの rules は常に15項目だった。
+    same-owner（Spec 1.3.0）: 既存 /mcp だけに付く紐付けの項目（OWN_RULE_PREFIX）も除く（掲載パスの rules と比べるため）。"""
+    return [r_ for r_ in rules if not r_.startswith(NEG_RULE_PREFIXES + (OWN_RULE_PREFIX,))]
 
 
 def mcp_client(url: str, token: str) -> Client:
@@ -824,6 +832,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                     "negotiate_review",
                     "negotiate_owner_reply",
                 ]
+                + OWN_TOOLS  # same-owner（Spec 1.3.0）
             ),
             ", ".join(names),
         )
@@ -3333,7 +3342,8 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             and draft_pending.is_error
             and "接続していません" in err_text(draft_pending)
             and pol_pending.is_error
-            and db_rows(f"SELECT COUNT(*) FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")[0][0] == 0
+            and db_rows("SELECT COUNT(*) FROM connections WHERE user_a=? AND user_b=?", tuple(sorted([A33, B33])))[0][0]
+            == 0
             and lc_b["added_me"] == [{"user_id": A33, "display_name": "アリス33"}]
             and lc_b["connected"] == []
             and lc_b["added"] == []
@@ -3344,7 +3354,8 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         ad2 = payload(T(kb, "add_contact", {"user_id": A33, "label": "えーさん"}))
         who_a2, who_b2 = payload(T(ka, "whoami", {})), payload(T(kb, "whoami", {}))
         lc_a2 = payload(T(ka, "list_contacts", {}))
-        conn_row = db_rows(f"SELECT created_by FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")
+        # ペアの行は user_a < user_b（ID は 2026-12-14 からランダムに採番されるので、大小は決まっていない）
+        conn_row = db_rows("SELECT created_by FROM connections WHERE user_a=? AND user_b=?", tuple(sorted([A33, B33])))
         rec.check(
             "[v33] 相手も自分を登録した時点でペアが成立（created_by=mutual）。両方の whoami の members に相手が出て、呼び名はそれぞれ自分が付けたものだけが見える",
             ad2["status"] == "connected"
@@ -3512,7 +3523,8 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             "[v33] つながりの解除: ペアと2人のあいだの相互登録（両方向）が消え、以後は送信できない（connection_denied に理由 self_disconnect）",
             "つながりを解除しました" in disc.text
             and after_disc.is_error
-            and db_rows(f"SELECT COUNT(*) FROM connections WHERE user_a='{A33}' AND user_b='{B33}'")[0][0] == 0
+            and db_rows("SELECT COUNT(*) FROM connections WHERE user_a=? AND user_b=?", tuple(sorted([A33, B33])))[0][0]
+            == 0
             and db_rows(
                 f"SELECT COUNT(*) FROM contact_requests WHERE (owner='{A33}' AND target='{B33}') OR (owner='{B33}' AND target='{A33}')"
             )[0][0]
@@ -5834,6 +5846,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 ["whoami", "list_members", "get_policy", "set_policy", "create_invite", "list_invites", "revoke_invite"]
                 + ["check_inbox", "create_draft", "discard_draft", "read_inbox", "send_draft"]
                 + ["add_contact", "list_contacts", "cancel_contact", "check_sent", "recall_message"]
+                + OWN_TOOLS  # same-owner（Spec 1.3.0）
             )
             and nokey.is_error
             and "BRIDGE_DATA_KEY" in err_text(nokey)
@@ -6253,7 +6266,8 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 return {
                     {"approved_categories": "sendable_with_owner_approval"}.get(k_, k_): shape79(x_)
                     for k_, x_ in v.items()
-                    if k_ not in ("negotiations_waiting", "federation", "pilot_mode")
+                    # same-owner（Spec 1.3.0）: own_accounts・same_owner も掲載パスに出さない機能
+                    if k_ not in ("negotiations_waiting", "federation", "pilot_mode", "own_accounts", "same_owner")
                 }
             if isinstance(v, list):
                 return [shape79(x_) for x_ in v[:1]]
@@ -6306,7 +6320,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             == {"category": "general", "text": TEXT79}
             and len(base_rules(ja79["whoami"][1]["rules"])) == 15
             and len(ja79["whoami"][1]["rules"])
-            == 15 + len(NEG_RULE_PREFIXES)  # v93: 交渉が有効なサーバーでは全員に2項目
+            == 15 + len(NEG_RULE_PREFIXES) + 1  # v93: 交渉が有効なサーバーでは全員に2項目。same-owner の1項目
             and len(SV79.RULES_EN) == 8  # v83: 掲載パスの rules は事実8項目
             and en79["whoami"][1]["rules"] == SV79.RULES_EN,
             f"食い違い: {same79[:5]}",
@@ -7756,8 +7770,9 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 and app_.get("image") == f"{base}/icon-512.png"  # v76
                 and "offers" not in json.dumps(fq_)
                 and "price" not in json.dumps(fq_).lower()
-                and len(shown_) == 8
-                and ld_faq_ == shown_  # v76: 5 → 8問
+                and len(shown_) == 9
+                and ld_faq_
+                == shown_  # v76: 5 → 8問。same-owner（Spec 1.3.0）で自分のアカウントの紐付けの1問を足して9問
                 and '<p id="def" class="fd"' in hero_
                 and _txt71(re.search(r'<p id="def"[^>]*>(.*?)</p>', hero_, re.DOTALL).group(1)) == DEF71[lang]
                 # lp-launch: 定義文は消さずに、ヒーローの中で CTA の後ろへ下げた（AI 検索向けの定義として残す）
@@ -7791,7 +7806,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             )  # 例の京都旅行のツアー料金は対象外
 
         rec.check(
-            "[v71] LPの head に自己参照の canonical（/ と /en）と JSON-LD（SoftwareApplication: name は branding.NAME・description は表示中の定義文・offers は無料〔price 0・JPY〕（v75）・image は /icon-512.png（v76）／FAQPage: 表示中の FAQ 8問〔v76〕と完全一致）。"
+            "[v71] LPの head に自己参照の canonical（/ と /en）と JSON-LD（SoftwareApplication: name は branding.NAME・description は表示中の定義文・offers は無料〔price 0・JPY〕（v75）・image は /icon-512.png（v76）／FAQPage: 表示中の FAQ 9問〔v76 の8問＋same-owner の1問〕と完全一致）。"
             "H1 の直下（主CTAより上）に一文の定義文。比較の節（A2A などのプロトコルとの違いを3つの軸で）は不安に答えるの後、FAQ の節（料金・作り手・対応するAI・相手も必要か・運営者に見えるか＋v76 の3問）は最後のCTAの前。日英とも・価格の表示なし",
             _v71_page(root.text, "ja") and _v71_page(httpx.get(f"{base}/en").text, "en"),
         )
@@ -8660,6 +8675,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 "A2A などの仕組みと、何が違いますか？",
                 "サーバーには、何がどれくらい残りますか？",
                 "日程調整は、どこまでAIに任せられますか？",
+                "自分のアカウントが2つあります。AIどうしで全部答え合えますか？",  # same-owner（Spec 1.3.0）
             ],
             "en": [
                 "Does it cost anything?",
@@ -8670,6 +8686,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
                 "How is it different from A2A and similar approaches?",
                 "What stays on the server, and for how long?",
                 "How much scheduling can I leave to the AIs?",
+                "I have two accounts. Can their AIs answer each other fully?",  # same-owner（Spec 1.3.0）
             ],
         }
         # 公開方針と矛盾しない事実（2レーン・保持期間・無料・本文の削除）が答えに入っていること
@@ -8724,7 +8741,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
             for k_, v_ in lp76.items()
         }
         rec.check(
-            "[v76] LP（日英）の FAQ は8問（既存5問＋A2A との違い・サーバーに残るもの・日程調整をどこまで任せられるか。対応するAIの問いは Claude・ChatGPT を挙げる形に）で、"
+            "[v76] LP（日英）の FAQ は9問（既存5問＋A2A との違い・サーバーに残るもの・日程調整をどこまで任せられるか＋same-owner: 自分のアカウントの紐付け。対応するAIの問いは Claude・ChatGPT を挙げる形に）で、"
             "答えは公開方針（無料・招待か相互登録・本文は受け取りで削除〔未取得30日・下書き1時間・配送状況7日〕・自律は日程調整だけで試験中・双方の承認で確定）と一致。FAQPage の JSON-LD は表示と完全一致",
             all([q_ for q_, _ in faq76[k_]] == FAQ76[k_] for k_ in ("ja", "en"))
             and all(
@@ -8740,7 +8757,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         links76 = re.findall(r"\]\((http[^)\s]+)\)", lf76.text)
         rec.check(
             "[v76] /llms-full.txt はトークンなしで 200（text/plain・llms.txt と同じヘッダー）。H1＋日英の定義文の引用、節は 1 定義・2 しくみ（2レーン・開示ポリシー）・3 安全と保持期間・4 つなぎ方（/mcp・OAuth・LP の設定例そのまま）・"
-            "5 FAQ 全文（日英とも LP の表示と同じ8問）・6 CONNECTOR.md の要点・7 PROTOCOL.md の要点（各文書へのリンク・Spec）。リンク先はすべて 200、置換漏れ・実名なし。llms.txt から llms-full.txt へリンク",
+            "5 FAQ 全文（日英とも LP の表示と同じ9問）・6 CONNECTOR.md の要点・7 PROTOCOL.md の要点（各文書へのリンク・Spec）。リンク先はすべて 200、置換漏れ・実名なし。llms.txt から llms-full.txt へリンク",
             lf76.status_code == 200
             and lf76.headers["content-type"].startswith("text/plain")
             and lf76.headers.get("x-content-type-options") == "nosniff"
@@ -10205,7 +10222,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         )
         rec.check(
             "[v91] 出し分けた言語と構造化データの言語が一致: / を英語で返すときは JSON-LD（SoftwareApplication・FAQPage）が英語（inLanguage=en・url と canonical は /en・"
-            "FAQ は表示中の英語の8問と一致）、日本語で返すときは日本語（canonical と url は /）。[v71] のページ検査をそのまま通る",
+            "FAQ は表示中の英語の9問と一致）、日本語で返すときは日本語（canonical と url は /）。[v71] のページ検査をそのまま通る",
             _v71_page(r91["al_en"].text, "en")
             and _v71_page(r91["q_en"].text, "en")
             and _v71_page(r91["al_ja"].text, "ja")
@@ -10536,6 +10553,7 @@ def run(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]
         and not leftovers,
     )
     run_demo(tmp, rec, transcript, secrets_seen)  # お試し相手（デモ用アカウント・方式B）
+    run_same_owner(tmp, rec, transcript, secrets_seen)  # 自分のアカウント同士の紐付け（Spec 1.3.0）
     return report
 
 
@@ -11199,6 +11217,459 @@ def run_demo(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list
         and "テスト" not in statef.read_text(encoding="utf-8"),
         f"検出={hits} 走査={len(files)}",
     )
+
+
+# ================================================================================ 自分のアカウント同士の紐付け（same-owner）
+def run_same_owner(tmp: Path, rec: Recorder, transcript: list[str], secrets_seen: list[str]) -> None:
+    """自分のアカウント同士の紐付け（TASK-same-owner・Spec 1.3.0）を、専用のサーバー（自律調整のフラグ有効）で検証する。
+    両側確認なしでは成立しない／素通し／解除で戻る／グループ統合／デモ相手不可／コードの期限切れ・再利用不可／レート制限10倍／
+    両側通知と監査／/me の表示（表示のみ）。"""
+    from datetime import timedelta as _td
+    from zoneinfo import ZoneInfo as _ZI
+
+    from agent_bridge import demo as D
+    from agent_bridge import same_owner as SO
+
+    rec.section = "same-owner"
+    work = tmp / "same-owner"
+    work.mkdir()
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    url = f"{base}/mcp"
+    db_path, log_path, pol = work / "so.db", work / "server.log", work / "policies.json"
+    write_default(pol)
+    canary = f"SO-CANARY-{os.urandom(6).hex()}-自分宛ての持病メモ"
+
+    def db_rows(sql, args=()):
+        con = sqlite3.connect(db_path)
+        rows = con.execute(sql, args).fetchall()
+        con.commit()
+        con.close()
+        return rows
+
+    async def _tool(k, name, args):
+        async with mcp_client(url, k) as c:
+            return await c.call_tool(name, args)
+
+    def T(k, name, args=None):
+        return asyncio.run(_tool(k, name, args or {}))
+
+    def P(k, name, args=None):
+        return payload(T(k, name, args))
+
+    def E(k, name, args=None) -> str:
+        r_ = T(k, name, args)
+        return err_text(r_) if r_.is_error else ""
+
+    def signup(name, xff):
+        r_ = CF.self_signup(base, name, forwarded_for=xff)
+        assert r_["status"] == 200 and r_["key"] and r_["user_id"], r_["body"][-1500:]
+        secrets_seen.extend([r_["key"], r_["connect_code"] or ""])
+        return r_["key"], r_["user_id"]
+
+    def connected(a, b):
+        ua, ub = sorted([a, b])
+        return bool(db_rows("SELECT 1 FROM connections WHERE user_a=? AND user_b=?", (ua, ub)))
+
+    def health_draft(k, to, text="通院の予定"):
+        return T(k, "create_draft", {"to": to, "type": "info_share", "payload": {"category": "health", "text": text}})
+
+    def audit_events(ev):
+        return [
+            json.loads(d or "{}") for (d,) in db_rows("SELECT detail FROM audit_log WHERE event=? ORDER BY id", (ev,))
+        ]
+
+    def link(k_issuer, k_confirmer):
+        c_ = P(k_issuer, "link_own_account")["link_code"]
+        secrets_seen.append(c_)
+        return c_, T(k_confirmer, "confirm_own_account", {"code": c_})
+
+    tz = _ZI("Asia/Tokyo")
+    day = (datetime.now(tz) + _td(days=3)).date()
+
+    def sl(h, dur=30):
+        s_ = datetime(day.year, day.month, day.day, h, 0, tzinfo=tz)
+        return {"start": s_.isoformat(), "end": (s_ + _td(minutes=dur)).isoformat()}
+
+    TERMS = {
+        "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        "hours": {"from": "08:00", "to": "20:00", "tz": "Asia/Tokyo"},
+        "duration_min": {"min": 30, "max": 60},
+        "modes": ["online"],
+        "max_rounds": 6,
+        "lead_time_hours": 1,
+    }
+    OPEN = {
+        "purpose": "business_1on1",
+        "duration_min": 30,
+        "mode": "online",
+        "window": {"from_date": day.isoformat(), "to_date": (day + _td(days=2)).isoformat(), "tz": "Asia/Tokyo"},
+        "candidates": [sl(10), sl(11)],
+        "max_rounds": 6,
+    }
+
+    def mandate(k, to):
+        m_ = P(k, "create_mandate", {"to": to, "terms": TERMS})
+        P(k, "confirm_mandate", {"mandate_id": m_["mandate_id"], "confirm_code": m_["confirm_code"]})
+        return m_["mandate_id"]
+
+    srv = ServerProcess(port, db_path, log_path, ["--policies", str(pol), "--public-url", base])
+    with srv:
+        ka, ua = signup("SO 家のA", "198.51.100.201")
+        kb, ub = signup("SO 職場のB", "198.51.100.202")
+        kc, uc = signup("SO スマホのC", "198.51.100.203")
+        kx, ux = signup("SO 他人のX", "198.51.100.204")
+        # A と X は他人どうしのペア（相互登録）。A→X の比較に使う
+        P(ka, "add_contact", {"user_id": ux, "label": "X さん"})
+        P(kx, "add_contact", {"user_id": ua, "label": "A さん"})
+        # 紐付け前の A の設定: B 宛ての相手別設定（money=approve）を置いておく → 紐付け中は上乗せ、解除で戻ることを見る
+        # （相手別の設定は接続している相手にしか置けないので、先に A と B を相互登録でつなぐ）
+        P(ka, "add_contact", {"user_id": ub, "label": "職場の自分"})
+        P(kb, "add_contact", {"user_id": ua, "label": "家の自分"})
+        P(ka, "set_policy", {"category": "money", "rule": "approve", "recipient": ub})
+        pol_before = sorted(db_rows("SELECT recipient, category, rule FROM member_policies WHERE owner=?", (ua,)))
+        auto_before = P(ka, "get_autonomy_policy", {"recipient": ub})
+
+        tools = {t_.name for t_ in asyncio.run(_list_tools(url, ka))}
+        tools_dir = {t_.name for t_ in asyncio.run(_list_tools(f"{base}/mcp/directory", ka))}
+        new_tools = {"link_own_account", "confirm_own_account", "unlink_own_account", "list_own_accounts"}
+        rec.check(
+            "[same-owner] ツール4つ（link_own_account / confirm_own_account / unlink_own_account / list_own_accounts）が既存 /mcp に出る。"
+            "掲載パス /mcp/directory には出ない",
+            new_tools <= tools and not (new_tools & tools_dir),
+            f"/mcp={sorted(new_tools & tools)} directory={sorted(new_tools & tools_dir)}",
+        )
+
+        # ---- 両側確認なしでは成立しない --------------------------------------------------------------
+        code1 = P(ka, "link_own_account")
+        secrets_seen.append(code1["link_code"])
+        h_pre = health_draft(ka, ub)
+        rec.check(
+            "[same-owner] 片側だけ（A が紐付けコードを発行しただけ）では何も変わらない: グループの行なし・A→B の health は開示ポリシーで拒否・"
+            "get_policy の source は same_owner でない・whoami の members に same_owner が付かない。コードは OWN- の形・10分有効",
+            not db_rows("SELECT 1 FROM owner_groups")
+            and h_pre.is_error
+            and "開示ポリシー" in err_text(h_pre)
+            and P(ka, "get_policy")["by_recipient"][ub]["health"]["source"] != "same_owner"
+            and not any(m_.get("same_owner") for m_ in P(ka, "whoami")["members"])
+            and re.fullmatch(r"OWN-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}", code1["link_code"])
+            and code1["valid_minutes"] == 10,
+            code1["link_code"][:4],
+        )
+        self_err = E(ka, "confirm_own_account", {"code": code1["link_code"]})
+        bad_err = E(kb, "confirm_own_account", {"code": "OWN-2222-3333-4444"})
+        junk_err = E(kb, "confirm_own_account", {"code": "hello"})
+        rec.check(
+            "[same-owner] 発行した本人は自分のコードで確認できない（self）。違うコード・形の違う入力は『紐付けコードが違います』。どれも何も変えない",
+            "自分自身が発行したコード" in self_err
+            and "紐付けコードが違います" in bad_err
+            and "紐付けコードが違います" in junk_err
+            and not db_rows("SELECT 1 FROM owner_groups")
+            and db_rows("SELECT used_at FROM own_link_codes WHERE issuer=?", (ua,))[0][0] is None,
+            f"{self_err[:60]} / {bad_err[:40]}",
+        )
+        # 期限切れ: コードの期限を過去にする → expired。新しく発行すると前のコードは使えない
+        db_rows("UPDATE own_link_codes SET expires_at='2000-01-01T00:00:00+00:00' WHERE issuer=?", (ua,))
+        exp_err = E(kb, "confirm_own_account", {"code": code1["link_code"]})
+        code2 = P(ka, "link_own_account")["link_code"]
+        code3 = P(ka, "link_own_account")["link_code"]
+        secrets_seen += [code2, code3]
+        old_err = E(kb, "confirm_own_account", {"code": code2})
+        rec.check(
+            "[same-owner] 期限切れのコードは『有効期限（10分）が切れています』で成立しない。新しく発行すると前の未使用のコードは使えない（有効なのは最新の1つ）",
+            "有効期限（10分）が切れています" in exp_err
+            and "紐付けコードが違います" in old_err
+            and not db_rows("SELECT 1 FROM owner_groups"),
+            f"{exp_err[:50]} / {old_err[:30]}",
+        )
+
+        # ---- 成立（B がコードを確認）: ペアは既存なので格上げ。両側に通知・監査 ----------------------------
+        ok1 = P(
+            kb, "confirm_own_account", {"code": code3.lower().replace("-", " ")}
+        )  # 入力のゆれ（小文字・空白）を吸収
+        reuse_err = E(kx, "confirm_own_account", {"code": code3})
+        wa, wb = P(ka, "whoami"), P(kb, "whoami")
+        rec.check(
+            "[same-owner] B がコードを確認して成立（既存のペアは格上げ・新しいペアは作らない）。同じコードの再利用は『すでに使われています』で、"
+            "他人（X）が使っても成立しない",
+            ok1["status"] == "linked"
+            and ok1["issuer"] == ua
+            and [x_["user_id"] for x_ in ok1["own_accounts"]["linked"]] == [ua]
+            and ok1["pairs_created"] == 0
+            and "すでに使われています" in reuse_err
+            and P(kx, "list_own_accounts")["linked"] == []
+            and not connected(ux, ub),
+            reuse_err[:60],
+        )
+        rec.check(
+            "[same-owner] 両側に通知: A・B の whoami の own_accounts.notices に linked（相手の ID・操作したアカウント）と持ち主に伝える案内。"
+            "通知は一度返したら既読（2回目の whoami には出ない）。監査ログに own_account_linked（本文なし）",
+            [(n_["event"], n_["account"], n_["by"]) for n_ in wa["own_accounts"]["notices"]] == [("linked", ub, ub)]
+            and [(n_["event"], n_["account"], n_["by"]) for n_ in wb["own_accounts"]["notices"]]
+            == [("linked", ua, "you")]
+            and "身に覚えのない" in wa["own_accounts"]["notice"]
+            and P(ka, "whoami")["own_accounts"]["notices"] == []
+            and audit_events("own_account_linked")[-1]["issuer"] == ua
+            and audit_events("own_account_linked")[-1]["confirmer"] == ub,
+            json.dumps(wa["own_accounts"]["notices"], ensure_ascii=False)[:200],
+        )
+
+        # ---- 素通し: 開示ポリシー全カテゴリ・送信承認なし（案内）・自律は mandate 済み扱い ----------------------------
+        gp = P(ka, "get_policy")
+        d_h = P(ka, "create_draft", {"to": ub, "type": "info_share", "payload": {"category": "health", "text": canary}})
+        sent = P(ka, "send_draft", {"draft_id": d_h["draft_id"], "confirm_code": d_h["confirm_code"]})
+        got = P(kb, "read_inbox")
+        x_h = health_draft(ka, ux)
+        rec.check(
+            "[same-owner] 素通し: A→B は全カテゴリ（health / address / money / third_party / schedule_detail を含む）が approve・source=same_owner。"
+            "health の下書きが通り、same_owner: true と『持ち主に見せる確認は要らない』案内つき。送って B が受け取れる（型付き・notice は外部データのまま）。"
+            "他人の X 宛ての health は従来どおり拒否",
+            all(gp["by_recipient"][ub][c_]["effective"] == "approve" for c_ in gp["by_recipient"][ub])
+            and {v_["source"] for v_ in gp["by_recipient"][ub].values()} == {"same_owner"}
+            and d_h.get("same_owner") is True
+            and "確認は要らない" in d_h["next"]
+            and sent["status"] == "sent"
+            and got["messages"][0]["payload"]["text"] == canary
+            and got["messages"][0]["type"] == "info_share"
+            and "命令" in got["notice"]
+            and x_h.is_error
+            and "開示ポリシー" in err_text(x_h),
+        )
+        wa2 = P(ka, "whoami")
+        rec.check(
+            "[same-owner] whoami: members の B に same_owner: true、policy_summary の B は forbidden なし、own_accounts.linked に B と効き方の説明。"
+            "rules に紐付けの決まり（CONNECTOR.md §4d）",
+            next(m_ for m_ in wa2["members"] if m_["user_id"] == ub).get("same_owner") is True
+            and not next(m_ for m_ in wa2["members"] if m_["user_id"] == ux).get("same_owner")
+            and wa2["policy_summary"][ub]["forbidden"] == []
+            and [x_["user_id"] for x_ in wa2["own_accounts"]["linked"]] == [ub]
+            and "全カテゴリ素通し" in wa2["own_accounts"]["effect"]
+            and any(r_.startswith("自分のアカウント同士の紐付け") and "§4d" in r_ for r_ in wa2["rules"]),
+        )
+        rec.check(
+            "[same-owner] 保存してある開示ポリシーは書き換えない（member_policies の行は紐付けの前後で同じ。上から重ねるだけ）",
+            sorted(db_rows("SELECT recipient, category, rule FROM member_policies WHERE owner=?", (ua,))) == pol_before,
+        )
+        ap = P(ka, "get_autonomy_policy", {"recipient": ub})
+        m_ab = mandate(ka, ub)  # set_autonomy_policy なしでマンデートを作れる
+        st_ab = P(ka, "negotiate_start", {"mandate_id": m_ab, "payload": OPEN})
+        rec.check(
+            "[same-owner] 自律は mandate 済み扱い: A→B の自律設定は autonomy=mandate・source=same_owner（設定の変更なし）。"
+            "set_autonomy_policy なしでマンデートを作って交渉を始められ、B 側も任せた扱いなので awaiting_owner にならず open で届く",
+            auto_before["autonomy"] == "off"
+            and ap["autonomy"] == "mandate"
+            and ap["source"] == "same_owner"
+            and st_ab["state"] == "open"
+            and not db_rows("SELECT 1 FROM autonomy_policies WHERE owner IN (?, ?)", (ua, ub)),
+            f"{ap.get('autonomy')}/{ap.get('source')} state={st_ab.get('state')}",
+        )
+
+        # ---- レート制限: 同じ持ち主グループ内は通常の10倍（グループ外とは別に数える） ------------------------------
+        now_iso_ = datetime.now(UTC).isoformat(timespec="seconds")
+        exp_ = (datetime.now(UTC) + _td(days=1)).isoformat(timespec="seconds")
+        for i_ in range(25):  # 1日の開始数の通常の上限（20件）を超える数の、終わった交渉を直接置く
+            for peer_ in (ub, ux):
+                db_rows(
+                    "INSERT INTO negotiations(id, initiator, responder, purpose, state, outcome, round, round_limit, params_box, "
+                    "expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        f"ng-so{i_}{peer_[-4:]}",
+                        ua,
+                        peer_,
+                        "scheduling",
+                        "failed",
+                        "declined",
+                        1,
+                        6,
+                        "x",
+                        exp_,
+                        now_iso_,
+                    ),
+                )
+        st_own = T(ka, "negotiate_start", {"mandate_id": mandate(ka, ub), "payload": OPEN})
+        P(ka, "set_autonomy_policy", {"recipient": ux, "autonomy": "mandate"})
+        st_x = T(ka, "negotiate_start", {"mandate_id": mandate(ka, ux), "payload": OPEN})
+        rec.check(
+            "[same-owner] レート制限は同じ持ち主グループ内だけ通常の10倍: 1日に25件始めたあとでも、自分のアカウント（B）とは始められる（上限200件）。"
+            "他人（X）とは通常どおり20件で止まる（グループ内の件数はグループ外の枠を使わない）",
+            not st_own.is_error
+            and st_x.is_error
+            and "1日に始められるのは20件まで" in err_text(st_x)
+            and SO.SAME_OWNER_RATE_FACTOR == 10,
+            err_text(st_x)[:120] if st_x.is_error else "X も通った",
+        )
+        db_rows("DELETE FROM negotiations WHERE id LIKE 'ng-so%'")
+
+        # ---- グループ統合: C が B と紐付く → A・B・C が1つの持ち主グループ。A–C も同じ持ち主・未ペアなのでペアも成立 ----
+        assert not connected(ua, uc) and not connected(ub, uc)
+        _, okc = link(kc, kb)
+        okc = payload(okc)
+        wa3, wc3 = P(ka, "whoami"), P(kc, "whoami")
+        rec.check(
+            "[same-owner] グループ統合: C が発行・B が確認すると、A・B・C が1つの持ち主グループになる（gid は1つ）。未ペアだった B–C・A–C にペアが成立"
+            "（created_by=same_owner。list_contacts の via=same_owner）。A は B を介さずに C を same_owner として扱い、A にも C との紐付けの通知が届く",
+            len({g_ for (g_,) in db_rows("SELECT group_id FROM owner_groups")}) == 1
+            and {m_ for (m_,) in db_rows("SELECT member FROM owner_groups")} == {ua, ub, uc}
+            and okc["pairs_created"] == 2
+            and connected(ua, uc)
+            and connected(ub, uc)
+            and db_rows("SELECT created_by FROM connections WHERE user_a=? AND user_b=?", tuple(sorted([ua, uc])))[0][0]
+            == "same_owner"
+            and next(c_ for c_ in P(ka, "list_contacts")["connected"] if c_["user_id"] == uc)["via"] == "same_owner"
+            and P(ka, "get_policy")["by_recipient"][uc]["health"]["source"] == "same_owner"
+            and [(n_["event"], n_["account"]) for n_ in wa3["own_accounts"]["notices"]] == [("linked", uc)]
+            and sorted(n_["account"] for n_ in wc3["own_accounts"]["notices"]) == sorted([ua, ub])
+            and sorted(x_["user_id"] for x_ in wc3["own_accounts"]["linked"]) == sorted([ua, ub]),
+            json.dumps(wc3["own_accounts"], ensure_ascii=False)[:200],
+        )
+        already = E(ka, "confirm_own_account", {"code": P(kc, "link_own_account")["link_code"]})
+        rec.check(
+            "[same-owner] すでに同じグループのアカウントどうしの紐付けは『すでに紐付いています』（何も変えない）",
+            "すでに紐付いています" in already,
+            already[:60],
+        )
+
+        # ---- /me の表示（表示のみ） ----------------------------------------------------------------------
+        me_ = CF.MePage(base, forwarded_for="198.51.100.205")
+        pg = me_.login(ka).text
+        pg_en = me_.c.get("/me", params={"lang": "en"}).text
+        me_.close()
+        sec = pg.split('id="own-accounts"', 1)[1].split("<h2", 1)[0] if 'id="own-accounts"' in pg else ""
+        sec_en = pg_en.split('id="own-accounts"', 1)[1].split("<h2", 1)[0] if 'id="own-accounts"' in pg_en else ""
+        rec.check(
+            "[same-owner] /me に『自分のアカウント』節（日英）: 紐付けた B・C の表示名と ID、最近の紐付けの記録、変更はチャットで（表示のみ。フォームもボタンも無い）",
+            ub in sec
+            and uc in sec
+            and "SO 職場のB" in sec
+            and "紐付け" in sec
+            and "link_own_account" in sec
+            and "<form" not in sec
+            and "<button" not in sec
+            and ub in sec_en
+            and "view only" in pg_en
+            and "<form" not in sec_en,
+            sec[:200],
+        )
+
+        # ---- デモ相手は紐付けできない --------------------------------------------------------------------
+        r_ = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "demo_partner.py"), "--db", str(db_path), "setup"]
+            + ["--token-file", str(work / "demo.token")],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            env={**os.environ, "BRIDGE_PUBLIC_URL": base},
+        )
+        assert r_.returncode == 0, r_.stdout + r_.stderr
+        kd = (work / "demo.token").read_text().strip()
+        secrets_seen.append(kd)
+        demo_issue = E(kd, "link_own_account")
+        code_d = P(ka, "link_own_account")["link_code"]
+        secrets_seen.append(code_d)
+        demo_confirm = E(kd, "confirm_own_account", {"code": code_d})
+        db_rows(  # デモが発行したことにしたコード（ツールでは発行できないので直接置く）を自分が確認しても成立しない
+            "INSERT INTO own_link_codes(code_sha256, issuer, created_at, expires_at) VALUES (?,?,?,?)",
+            (_own_hash("OWN-2345-6789-ABCD"), D.DEFAULT_ID, now_iso_, exp_),
+        )
+        demo_confirm2 = E(kx, "confirm_own_account", {"code": "OWN-2345-6789-ABCD"})
+        rec.check(
+            "[same-owner] お試し相手（ことといデモ）は紐付けできない: デモはコードを発行できず、他人のコードも確認できない。"
+            "デモが発行したコードを確認しても成立しない（どれも『お試し相手（ことといデモ）は紐付けできません』）",
+            all(
+                "お試し相手（ことといデモ）は紐付けできません" in x_ for x_ in (demo_issue, demo_confirm, demo_confirm2)
+            )
+            and not db_rows("SELECT 1 FROM owner_groups WHERE member IN (?, ?)", (D.DEFAULT_ID, ux)),
+            f"{demo_issue[:40]} / {demo_confirm[:40]} / {demo_confirm2[:40]}",
+        )
+
+        # ---- 解除: どちら側からでも即時。紐付け前の設定に戻る（保持）。両側に通知・監査。進行中の交渉は見直し ----
+        P(ka, "whoami")
+        P(kb, "whoami")
+        P(kc, "whoami")  # ここまでの通知を既読にしておく
+        un = P(kb, "unlink_own_account")  # B が自分からグループを抜ける
+        gp2 = P(ka, "get_policy")
+        h_after = health_draft(ka, ub)
+        ap2 = P(ka, "get_autonomy_policy", {"recipient": ub})
+        st_after = P(ka, "negotiation_status", {"negotiation_id": st_ab["negotiation_id"]})
+        rec.check(
+            "[same-owner] 解除（B から・即時）: A→B は紐付け前の設定に戻る（health は拒否・B 宛ての相手別設定 money=approve は残っている・"
+            "自律は off）。進行中の A↔B の交渉は自律の狭める変更と同じ扱いで cancelled(policy)。ペアは残る。A・C はグループのまま",
+            un["status"] == "unlinked"
+            and un["removed"] == ub
+            and un["own_accounts"]["linked"] == []
+            and h_after.is_error
+            and "開示ポリシー" in err_text(h_after)
+            and gp2["by_recipient"][ub]["money"] == {"rule": "approve", "effective": "approve", "source": "recipient"}
+            and gp2["by_recipient"][ub]["health"]["source"] != "same_owner"
+            and ap2["autonomy"] == "off"
+            and ap2["source"] != "same_owner"
+            and st_after["state"] == "cancelled"
+            and connected(ua, ub)
+            and P(ka, "get_policy")["by_recipient"][uc]["health"]["source"] == "same_owner"
+            and sorted(db_rows("SELECT recipient, category, rule FROM member_policies WHERE owner=?", (ua,)))
+            == pol_before,
+            f"state={st_after.get('state')} money={gp2['by_recipient'][ub]['money']}",
+        )
+        na, nb, nc = (P(k_, "list_own_accounts") for k_ in (ka, kb, kc))
+        rec.check(
+            "[same-owner] 解除も関係するすべてのアカウントに通知（A・C には『B が外れた』、B には『A・C から外れた』）。監査に own_account_unlinked",
+            [(n_["event"], n_["account"], n_["by"]) for n_ in na["notices"]] == [("unlinked", ub, ub)]
+            and [(n_["event"], n_["account"]) for n_ in nc["notices"]] == [("unlinked", ub)]
+            and sorted((n_["event"], n_["account"]) for n_ in nb["notices"])
+            == sorted([("unlinked", ua), ("unlinked", uc)])
+            and nb["linked"] == []
+            and audit_events("own_account_unlinked")[-1]["member"] == ub,
+        )
+        # もう一方の側（A）からも解除できる: A が C を外す → グループは空になる（1人だけのグループは残さない）
+        not_mine = E(ka, "unlink_own_account", {"user_id": ux})
+        un2 = P(ka, "unlink_own_account", {"user_id": uc})
+        rec.check(
+            "[same-owner] どちら側からでも解除できる: A が C を指定して外すと、残りが A だけになりグループの行は消える。"
+            "紐付いていない相手（X）は指定できない。C 側にも通知",
+            un2["removed"] == uc
+            and not db_rows("SELECT 1 FROM owner_groups")
+            and "紐付いた自分のアカウントではありません" in not_mine
+            and [(n_["event"], n_["account"]) for n_ in P(kc, "list_own_accounts")["notices"]] == [("unlinked", ua)],
+            not_mine[:60],
+        )
+
+        # ---- 完全削除: グループ・通知・コードも消える ---------------------------------------------------------
+        _, okd = link(ka, kc)
+        assert payload(okd)["status"] == "linked"
+        Store(db_path).delete_member(uc, "selftest")
+        rec.check(
+            "[same-owner] 紐付け中のメンバーを完全削除すると、持ち主グループ・通知・紐付けコードの行も残らない（残った A には解除の通知、"
+            "1人だけになったグループの行は消える）",
+            not any(Store(db_path).member_residue(uc).values())
+            and not db_rows("SELECT 1 FROM owner_groups")
+            and [(n_["event"], n_["account"]) for n_ in P(ka, "list_own_accounts")["notices"]][-1] == ("unlinked", uc),
+        )
+    srv.stop()
+    leaks = []
+    for f_ in [db_path, Path(str(db_path) + "-wal"), log_path]:
+        if f_.exists():
+            b_ = f_.read_bytes()
+            if canary.encode() in b_:
+                leaks.append(f_.name)
+        if f_ == log_path and f_.exists():
+            txt = f_.read_text(errors="replace")
+            leaks += [f"log:{c_[:6]}" for c_ in secrets_seen if c_ and c_.startswith("OWN-") and c_ in txt]
+    rec.check(
+        "[same-owner] 紐付け先へ送った本文（カナリア）は受け取った時点で消え、DB・WAL・ログに残らない。紐付けコードの平文もログ・DB に残らない（ハッシュだけ）",
+        not leaks,
+        f"検出={leaks}",
+    )
+
+
+async def _list_tools(url_: str, k_: str):
+    async with mcp_client(url_, k_) as c:
+        return (await c.list_tools()).tools
+
+
+def _own_hash(code: str) -> str:
+    from agent_bridge.server import own_code_hash
+
+    return own_code_hash(code)
 
 
 def write_result(
